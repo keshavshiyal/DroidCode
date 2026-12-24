@@ -108,8 +108,10 @@ class EditorManagerTest {
         val a = tempFolder.newFile("a.kt").apply { writeText("a") }
         val b = tempFolder.newFile("b.kt").apply { writeText("b") }
         val c = tempFolder.newFile("c.kt").apply { writeText("c") }
-        editorMgr.openFile(a); editorMgr.openFile(b); editorMgr.openFile(c)
-        editorMgr.selectTab(b.id)
+        editorMgr.openFile(a)
+        val tabB = editorMgr.openFile(b)
+        editorMgr.openFile(c)
+        editorMgr.selectTab(tabB.id)
         editorMgr.closeTab(0)
         assertEquals("b.kt", editorMgr.activeTab?.fileName)
     }
