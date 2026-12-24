@@ -22,9 +22,7 @@ class IncrementalSyntaxHighlighter(
 
     companion object {
         private val wordRegex = Regex("\\b[A-Za-z_][A-Za-z0-9_]*\\b")
-        private val stringRegex = Regex("\"[^\"]*\"|'[^']*'|`[^`]*`")
         private val numberRegex = Regex("\\b\\d+(\\.\\d+)?\\b")
-        private val singleLineCommentRegex = Regex("//.*|#.*|--.*")
     }
 
     private data class StyledSpan(
@@ -131,16 +129,60 @@ class IncrementalSyntaxHighlighter(
         if (lineText.isBlank()) return emptyList()
 
         val spans = mutableListOf<StyledSpan>()
+        val lang = languageId.lowercase()
+        val isPythonOrShell = lang in setOf("python", "py", "shell", "bash", "sh", "yaml", "yml", "toml", "config")
+        val isSql = lang == "sql"
+        val isCss = lang == "css" || lang == "scss"
 
-        // 1. Single-line comment check (takes precedence for rest of line)
-        val commentMatch = singleLineCommentRegex.find(lineText)
-        val commentStart = commentMatch?.range?.first ?: -1
+        // 1. Find string literal ranges first so comments inside strings (e.g. URLs) are ignored
+        val stringRanges = mutableListOf<IntRange>()
+        var idx = 0
+        while (idx < lineText.length) {
+            val ch = lineText[idx]
+            if (ch == '"' || ch == '\'' || ch == '`') {
+                val start = idx
+                var j = idx + 1
+                while (j < lineText.length) {
+                    if (lineText[j] == '\\') {
+                        j += 2
+                    } else if (lineText[j] == ch) {
+                        j++
+                        break
+                    } else {
+                        j++
+                    }
+                }
+                stringRanges.add(start until minOf(j, lineText.length))
+                idx = j
+            } else {
+                idx++
+            }
+        }
 
-        if (commentMatch != null) {
+        fun inString(pos: Int): Boolean = stringRanges.any { pos in it }
+
+        // 2. Language-aware single-line comment check outside strings
+        var commentStart = -1
+        for (i in lineText.indices) {
+            if (inString(i)) continue
+            val c = lineText[i]
+            val isComment = when {
+                isPythonOrShell -> c == '#'
+                isSql -> c == '-' && i + 1 < lineText.length && lineText[i + 1] == '-'
+                isCss -> false
+                else -> c == '/' && i + 1 < lineText.length && lineText[i + 1] == '/'
+            }
+            if (isComment) {
+                commentStart = i
+                break
+            }
+        }
+
+        if (commentStart != -1) {
             spans.add(
                 StyledSpan(
-                    startInLine = commentMatch.range.first,
-                    endInLine = commentMatch.range.last + 1,
+                    startInLine = commentStart,
+                    endInLine = lineText.length,
                     color = commentColor
                 )
             )
@@ -148,30 +190,35 @@ class IncrementalSyntaxHighlighter(
 
         val codeSlice = if (commentStart != -1) lineText.substring(0, commentStart) else lineText
 
-        // 2. Strings
-        for (m in stringRegex.findAll(codeSlice)) {
-            spans.add(
-                StyledSpan(
-                    startInLine = m.range.first,
-                    endInLine = m.range.last + 1,
-                    color = stringColor
+        // 3. Strings
+        for (r in stringRanges) {
+            if (r.first < codeSlice.length) {
+                spans.add(
+                    StyledSpan(
+                        startInLine = r.first,
+                        endInLine = minOf(r.last + 1, codeSlice.length),
+                        color = stringColor
+                    )
                 )
-            )
+            }
         }
 
-        // 3. Numbers
+        // 4. Numbers (skip inside strings)
         for (m in numberRegex.findAll(codeSlice)) {
-            spans.add(
-                StyledSpan(
-                    startInLine = m.range.first,
-                    endInLine = m.range.last + 1,
-                    color = numberColor
+            if (!inString(m.range.first)) {
+                spans.add(
+                    StyledSpan(
+                        startInLine = m.range.first,
+                        endInLine = m.range.last + 1,
+                        color = numberColor
+                    )
                 )
-            )
+            }
         }
 
-        // 4. Words (Keywords & Types)
+        // 5. Words (Keywords & Types, skip inside strings)
         for (m in wordRegex.findAll(codeSlice)) {
+            if (inString(m.range.first)) continue
             val word = m.value
             if (keywords.contains(word) || keywords.contains(word.lowercase())) {
                 spans.add(

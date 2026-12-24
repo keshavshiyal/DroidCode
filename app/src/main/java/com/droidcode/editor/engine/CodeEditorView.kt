@@ -54,9 +54,12 @@ class CodeEditorView @JvmOverloads constructor(
 
     var languageId: String = "kotlin"
         set(value) {
-            field = value
-            tokenizer.updateConfig(value, theme)
-            invalidate()
+            if (field != value) {
+                field = value
+                tokenizer.updateConfig(value, theme)
+                lineEndStates.clear()
+                invalidate()
+            }
         }
 
     val textPaddingStart: Float
@@ -172,6 +175,7 @@ class CodeEditorView @JvmOverloads constructor(
         if (!fileChanged && contentVersion != -1L && lastSyncedContentVersion == contentVersion) return
         if (!fileChanged && lastSyncedText === text && buffer.getText() == text) return
 
+        currentInputConnection?.clearComposingState()
         suppressExternalCallback = true
         try {
             lastSyncedText = text
@@ -179,6 +183,7 @@ class CodeEditorView @JvmOverloads constructor(
             removeCallbacks(notifyContentRunnable)
             buffer.setText(text)
             tokenizer.clearCache()
+            lineEndStates.clear()
             recalculateLayout()
             if (fileChanged) {
                 cursorPosition = CursorPos(0, 0)
@@ -424,6 +429,7 @@ class CodeEditorView @JvmOverloads constructor(
             }
 
             setCursorPositionInternal(pos)
+            currentInputConnection?.clearComposingState()
             selection = SelectionRange(pos, pos)
             dismissSelectionActionMode()
             notifySelectionAndCursor()
@@ -503,8 +509,19 @@ class CodeEditorView @JvmOverloads constructor(
         isFocusableInTouchMode = true
         applyFontFamily()
 
-        buffer.onContentChanged = {
-            recalculateLayout()
+        buffer.onContentChanged = { isStructural ->
+            invalidateLineEndStatesFrom(cursorPosition.line)
+            if (isStructural || isWordWrap) {
+                recalculateLayout()
+            } else {
+                val editedLen = VisualColumnHelper.charIndexToVisualColumn(
+                    buffer.getLine(cursorPosition.line),
+                    buffer.getLineLength(cursorPosition.line)
+                )
+                if (editedLen > cachedMaxLineLength) {
+                    cachedMaxLineLength = editedLen
+                }
+            }
             invalidate()
             scheduleContentNotification()
         }
@@ -523,6 +540,39 @@ class CodeEditorView @JvmOverloads constructor(
 
     private var cachedMaxLineLength: Int = 80
     private val lineEndStates = HashMap<Int, LineState>()
+
+    private fun invalidateLineEndStatesFrom(lineIndex: Int) {
+        if (lineEndStates.isEmpty()) return
+        val iter = lineEndStates.keys.iterator()
+        while (iter.hasNext()) {
+            if (iter.next() >= lineIndex) {
+                iter.remove()
+            }
+        }
+    }
+
+    fun onImeTextMutated() {
+        scheduleContentNotification()
+        notifySelectionAndCursor()
+        resetCursorBlink()
+        scrollToCursor()
+        invalidate()
+    }
+
+    fun insertTextRaw(text: String) {
+        if (!selection.isEmpty) {
+            cursorPosition = buffer.deleteRange(selection)
+            selection = SelectionRange(cursorPosition, cursorPosition)
+            dismissSelectionActionMode()
+        }
+        cursorPosition = buffer.insert(cursorPosition.line, cursorPosition.col, text)
+        selection = SelectionRange(cursorPosition, cursorPosition)
+        scheduleContentNotification()
+        notifySelectionAndCursor()
+        resetCursorBlink()
+        scrollToCursor()
+        invalidate()
+    }
 
     fun getLineStartState(lineIndex: Int): LineState {
         if (lineIndex <= 0) return LineState.NORMAL
@@ -1411,17 +1461,29 @@ class CodeEditorView @JvmOverloads constructor(
     fun indentSelection() {
         val startLine = if (!selection.isEmpty) selection.normalizedStart.line else cursorPosition.line
         val endLine = if (!selection.isEmpty) selection.normalizedEnd.line else cursorPosition.line
+        val wasEmpty = selection.isEmpty
+        var startDelta = 0
+        var endDelta = 0
         for (l in startLine..endLine) {
-            buffer.insert(l, 0, "    ")
+            if (wasEmpty || buffer.getLineLength(l) > 0) {
+                buffer.insert(l, 0, "    ")
+                if (l == startLine) startDelta = 4
+                if (l == endLine) endDelta = 4
+            }
         }
-        if (!selection.isEmpty) {
-            selection = SelectionRange(
-                CursorPos(startLine, selection.normalizedStart.col + 4),
-                CursorPos(endLine, selection.normalizedEnd.col + 4)
-            )
+        if (!wasEmpty) {
+            val normStart = selection.normalizedStart
+            val normEnd = selection.normalizedEnd
+            val newStart = CursorPos(normStart.line, normStart.col + startDelta)
+            val newEnd = CursorPos(normEnd.line, normEnd.col + endDelta)
+            selection = if (selection.start <= selection.end) {
+                SelectionRange(newStart, newEnd)
+            } else {
+                SelectionRange(newEnd, newStart)
+            }
             cursorPosition = selection.end
         } else {
-            cursorPosition = CursorPos(cursorPosition.line, cursorPosition.col + 4)
+            cursorPosition = CursorPos(cursorPosition.line, cursorPosition.col + startDelta)
             selection = SelectionRange(cursorPosition, cursorPosition)
         }
         scheduleContentNotification()
@@ -1451,31 +1513,54 @@ class CodeEditorView @JvmOverloads constructor(
     fun toggleComment() {
         val startLine = if (!selection.isEmpty) selection.normalizedStart.line else cursorPosition.line
         val endLine = if (!selection.isEmpty) selection.normalizedEnd.line else cursorPosition.line
-        val prefix = when (languageId.lowercase()) {
-            "python", "py", "shell", "bash", "sh" -> "# "
-            "sql" -> "-- "
-            else -> "// "
+        val lang = languageId.lowercase()
+        val (prefix, suffix) = when (lang) {
+            "python", "py", "shell", "bash", "sh", "yaml", "yml", "toml", "config" -> "# " to ""
+            "sql" -> "-- " to ""
+            "html", "htm", "xml", "svg", "markdown", "md" -> "<!-- " to " -->"
+            "css", "scss" -> "/* " to " */"
+            else -> "// " to ""
         }
+        val prefixTrimmed = prefix.trimEnd()
+        val suffixTrimmed = suffix.trimStart()
 
         var allCommented = true
         for (l in startLine..endLine) {
-            val trimmed = buffer.getLine(l).trimStart()
-            if (trimmed.isNotEmpty() && !trimmed.startsWith(prefix.trimEnd())) {
-                allCommented = false
-                break
+            val trimmed = buffer.getLine(l).trim()
+            if (trimmed.isNotEmpty()) {
+                val hasPrefix = trimmed.startsWith(prefixTrimmed)
+                val hasSuffix = suffixTrimmed.isEmpty() || trimmed.endsWith(suffixTrimmed)
+                if (!hasPrefix || !hasSuffix) {
+                    allCommented = false
+                    break
+                }
             }
         }
 
         for (l in startLine..endLine) {
             val lineStr = buffer.getLine(l)
             if (allCommented) {
-                val idx = lineStr.indexOf(prefix.trimEnd())
-                if (idx >= 0) {
-                    val removeLen = if (lineStr.startsWith(prefix, idx)) prefix.length else prefix.trimEnd().length
-                    buffer.deleteRange(SelectionRange(CursorPos(l, idx), CursorPos(l, idx + removeLen)))
+                val leadingLen = lineStr.takeWhile { it == ' ' || it == '\t' }.length
+                if (lineStr.startsWith(prefixTrimmed, leadingLen)) {
+                    if (suffixTrimmed.isNotEmpty() && lineStr.trimEnd().endsWith(suffixTrimmed)) {
+                        val trimmedEndLen = lineStr.trimEnd().length
+                        val sIdx = if (lineStr.endsWith(suffix) || trimmedEndLen >= suffix.length && lineStr.startsWith(suffix, trimmedEndLen - suffix.length)) {
+                            trimmedEndLen - suffix.length
+                        } else {
+                            trimmedEndLen - suffixTrimmed.length
+                        }
+                        if (sIdx > leadingLen) {
+                            buffer.deleteRange(SelectionRange(CursorPos(l, sIdx), CursorPos(l, trimmedEndLen)))
+                        }
+                    }
+                    val removeLen = if (buffer.getLine(l).startsWith(prefix, leadingLen)) prefix.length else prefixTrimmed.length
+                    buffer.deleteRange(SelectionRange(CursorPos(l, leadingLen), CursorPos(l, leadingLen + removeLen)))
                 }
             } else {
                 val indent = lineStr.takeWhile { it == ' ' || it == '\t' }.length
+                if (suffix.isNotEmpty()) {
+                    buffer.insert(l, lineStr.length, suffix)
+                }
                 buffer.insert(l, indent, prefix)
             }
         }
@@ -1487,15 +1572,21 @@ class CodeEditorView @JvmOverloads constructor(
     }
 
     fun moveLinesUp() {
-        val startLine = if (!selection.isEmpty) selection.normalizedStart.line else cursorPosition.line
-        val endLine = if (!selection.isEmpty) selection.normalizedEnd.line else cursorPosition.line
+        val normStart = selection.normalizedStart
+        val normEnd = selection.normalizedEnd
+        val wasReversed = selection.start > selection.end
+        val startLine = if (!selection.isEmpty) normStart.line else cursorPosition.line
+        val endLine = if (!selection.isEmpty) normEnd.line else cursorPosition.line
         if (startLine > 0) {
             val prevLineText = buffer.getLine(startLine - 1)
             buffer.deleteRange(SelectionRange(CursorPos(startLine - 1, 0), CursorPos(startLine, 0)))
-            val insertLine = endLine
+            // After removing line (startLine - 1), the selection now spans [startLine - 1 .. endLine - 1]
+            val insertLine = (endLine - 1).coerceIn(0, (buffer.lineCount - 1).coerceAtLeast(0))
             buffer.insert(insertLine, buffer.getLineLength(insertLine), "\n$prevLineText")
-            cursorPosition = CursorPos(cursorPosition.line - 1, cursorPosition.col)
-            selection = SelectionRange(CursorPos(startLine - 1, selection.start.col), CursorPos(endLine - 1, selection.end.col))
+            val newStart = CursorPos(startLine - 1, if (!selection.isEmpty) normStart.col else cursorPosition.col)
+            val newEnd = CursorPos(endLine - 1, if (!selection.isEmpty) normEnd.col else cursorPosition.col)
+            selection = if (wasReversed) SelectionRange(newEnd, newStart) else SelectionRange(newStart, newEnd)
+            cursorPosition = if (!selection.isEmpty) selection.end else newStart
             scheduleContentNotification()
             notifySelectionAndCursor()
             scrollToCursor()
@@ -1504,15 +1595,24 @@ class CodeEditorView @JvmOverloads constructor(
     }
 
     fun moveLinesDown() {
-        val startLine = if (!selection.isEmpty) selection.normalizedStart.line else cursorPosition.line
-        val endLine = if (!selection.isEmpty) selection.normalizedEnd.line else cursorPosition.line
+        val normStart = selection.normalizedStart
+        val normEnd = selection.normalizedEnd
+        val wasReversed = selection.start > selection.end
+        val startLine = if (!selection.isEmpty) normStart.line else cursorPosition.line
+        val endLine = if (!selection.isEmpty) normEnd.line else cursorPosition.line
         if (endLine < buffer.lineCount - 1) {
             val nextLineText = buffer.getLine(endLine + 1)
-            val deleteEnd = if (endLine + 1 < buffer.lineCount - 1) CursorPos(endLine + 2, 0) else CursorPos(endLine + 1, buffer.getLineLength(endLine + 1))
+            val deleteEnd = if (endLine + 1 < buffer.lineCount - 1) {
+                CursorPos(endLine + 2, 0)
+            } else {
+                CursorPos(endLine + 1, buffer.getLineLength(endLine + 1))
+            }
             buffer.deleteRange(SelectionRange(CursorPos(endLine + 1, 0), deleteEnd))
             buffer.insert(startLine, 0, "$nextLineText\n")
-            cursorPosition = CursorPos(cursorPosition.line + 1, cursorPosition.col)
-            selection = SelectionRange(CursorPos(startLine + 1, selection.start.col), CursorPos(endLine + 1, selection.end.col))
+            val newStart = CursorPos(startLine + 1, if (!selection.isEmpty) normStart.col else cursorPosition.col)
+            val newEnd = CursorPos(endLine + 1, if (!selection.isEmpty) normEnd.col else cursorPosition.col)
+            selection = if (wasReversed) SelectionRange(newEnd, newStart) else SelectionRange(newStart, newEnd)
+            cursorPosition = if (!selection.isEmpty) selection.end else newStart
             scheduleContentNotification()
             notifySelectionAndCursor()
             scrollToCursor()
@@ -1667,8 +1767,12 @@ class CodeEditorView @JvmOverloads constructor(
                     return true
                 }
                 KeyEvent.KEYCODE_F3 -> {
-                    // Find Next / Previous
-                    onFindShortcut?.invoke()
+                    val query = searchQuery
+                    if (!query.isNullOrEmpty()) {
+                        findNextOccurrence(query)
+                    } else {
+                        onFindShortcut?.invoke()
+                    }
                     return true
                 }
                 KeyEvent.KEYCODE_DEL -> {
@@ -1715,7 +1819,12 @@ class CodeEditorView @JvmOverloads constructor(
             if (!isCtrl && !isAlt) {
                 val unicode = event.unicodeChar
                 if (unicode > 31 && unicode != 127) {
-                    insertText(unicode.toChar().toString())
+                    val str = if (Character.isValidCodePoint(unicode)) {
+                        String(Character.toChars(unicode))
+                    } else {
+                        unicode.toChar().toString()
+                    }
+                    insertText(str)
                     return true
                 }
             }
@@ -1751,6 +1860,28 @@ class CodeEditorView @JvmOverloads constructor(
         val candStart = currentInputConnection?.composingStartOffset ?: -1
         val candEnd = currentInputConnection?.composingEndOffset ?: -1
         imm?.updateSelection(this, selStart, selEnd, candStart, candEnd)
+    }
+
+    private fun findNextOccurrence(query: String) {
+        val startLine = cursorPosition.line
+        val startCol = cursorPosition.col
+        val lineCount = buffer.lineCount
+        for (delta in 0 until lineCount) {
+            val l = (startLine + delta) % lineCount
+            val lineStr = buffer.getLine(l)
+            val fromCol = if (delta == 0) startCol.coerceAtMost(lineStr.length) else 0
+            val idx = lineStr.indexOf(query, fromCol, ignoreCase = true)
+            if (idx >= 0) {
+                setSelection(CursorPos(l, idx), CursorPos(l, idx + query.length))
+                return
+            }
+        }
+        // Wrap around before cursor on the same line
+        val currentLineStr = buffer.getLine(startLine)
+        val wrapIdx = currentLineStr.indexOf(query, 0, ignoreCase = true)
+        if (wrapIdx >= 0) {
+            setSelection(CursorPos(startLine, wrapIdx), CursorPos(startLine, wrapIdx + query.length))
+        }
     }
 
     private fun drawTextRun(

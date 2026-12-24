@@ -5,8 +5,6 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.widget.Toast
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -24,8 +22,6 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -34,6 +30,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -43,38 +42,97 @@ fun DatabaseConsoleDialog(
     onDismissRequest: () -> Unit
 ) {
     val context = LocalContext.current
-    val provider = remember(dbFile) { SqliteDatabaseProvider(dbFile) }
+    val scope = rememberCoroutineScope()
+
+    var provider by remember(dbFile) { mutableStateOf<SqliteDatabaseProvider?>(null) }
+    var openError by remember(dbFile) { mutableStateOf<String?>(null) }
+    var isReadOnly by remember(dbFile) { mutableStateOf(true) }
     var tables by remember { mutableStateOf<List<SqliteTableInfo>>(emptyList()) }
     var selectedTable by remember { mutableStateOf<SqliteTableInfo?>(null) }
     var queryText by remember { mutableStateOf("SELECT * FROM ") }
     var queryResult by remember { mutableStateOf<SqliteQueryResult?>(null) }
     var isRunningQuery by remember { mutableStateOf(false) }
+    var pendingDestructiveSql by remember { mutableStateOf<String?>(null) }
 
-    val refreshTables = {
-        tables = provider.getTables()
-        if (selectedTable == null && tables.isNotEmpty()) {
-            selectedTable = tables.first()
-            queryText = "SELECT * FROM \"${tables.first().name}\" LIMIT 50;"
+    val refreshTables: () -> Unit = {
+        val activeProvider = provider
+        if (activeProvider != null) {
+            scope.launch {
+                val loaded = withContext(Dispatchers.IO) { activeProvider.getTables() }
+                tables = loaded
+                if (selectedTable == null && loaded.isNotEmpty()) {
+                    val first = loaded.first()
+                    selectedTable = first
+                    queryText = "SELECT * FROM ${SqliteDatabaseProvider.quoteIdentifier(first.name)} LIMIT 50;"
+                }
+            }
         }
     }
 
     LaunchedEffect(dbFile) {
-        refreshTables()
+        val created = withContext(Dispatchers.IO) { SqliteDatabaseProvider(dbFile, readOnly = true) }
+        provider = created
+        openError = created.openError
+        if (created.isConnected) {
+            val loaded = withContext(Dispatchers.IO) { created.getTables() }
+            tables = loaded
+            if (loaded.isNotEmpty()) {
+                val first = loaded.first()
+                selectedTable = first
+                queryText = "SELECT * FROM ${SqliteDatabaseProvider.quoteIdentifier(first.name)} LIMIT 50;"
+            }
+        }
     }
 
     DisposableEffect(provider) {
+        val activeProvider = provider
         onDispose {
-            provider.close()
+            activeProvider?.close()
+        }
+    }
+
+    val executeSqlImmediate: (String) -> Unit = { sql ->
+        val activeProvider = provider
+        if (activeProvider != null) {
+            isRunningQuery = true
+            scope.launch {
+                try {
+                    val res = withContext(Dispatchers.IO) { activeProvider.execute(sql) }
+                    queryResult = res
+                } finally {
+                    isRunningQuery = false
+                }
+            }
         }
     }
 
     val runQuery: (String) -> Unit = { sql ->
-        isRunningQuery = true
-        try {
-            queryResult = provider.execute(sql)
-        } finally {
-            isRunningQuery = false
+        if (!isReadOnly && SqliteDatabaseProvider.isDestructiveSql(sql)) {
+            pendingDestructiveSql = sql
+        } else {
+            executeSqlImmediate(sql)
         }
+    }
+
+    if (pendingDestructiveSql != null) {
+        val sqlToConfirm = pendingDestructiveSql!!
+        AlertDialog(
+            onDismissRequest = { pendingDestructiveSql = null },
+            title = { Text("Confirm Destructive SQL") },
+            text = { Text("This statement may modify or delete data/schema:\n\n$sqlToConfirm\n\nContinue?") },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        pendingDestructiveSql = null
+                        executeSqlImmediate(sqlToConfirm)
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
+                ) { Text("Execute") }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingDestructiveSql = null }) { Text("Cancel") }
+            }
+        )
     }
 
     Dialog(
@@ -116,13 +174,35 @@ fun DatabaseConsoleDialog(
                                 fontWeight = FontWeight.Bold
                             )
                             Text(
-                                text = "${dbFile.name} (${tables.size} tables)",
+                                text = "${dbFile.name} (${tables.size} tables) • ${if (isReadOnly) "Read-Only" else "Read/Write"}",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
                         }
+
+                        FilterChip(
+                            selected = !isReadOnly,
+                            onClick = {
+                                val targetReadOnly = !isReadOnly
+                                val activeProvider = provider
+                                if (activeProvider != null) {
+                                    scope.launch {
+                                        val ok = withContext(Dispatchers.IO) {
+                                            activeProvider.setReadOnlyMode(targetReadOnly)
+                                        }
+                                        if (ok) {
+                                            isReadOnly = targetReadOnly
+                                            openError = null
+                                        } else {
+                                            openError = activeProvider.openError
+                                        }
+                                    }
+                                }
+                            },
+                            label = { Text(if (isReadOnly) "RO" else "RW", fontSize = 11.sp) }
+                        )
 
                         IconButton(onClick = { refreshTables() }) {
                             Icon(Icons.Default.Refresh, contentDescription = "Refresh Tables")
@@ -134,7 +214,21 @@ fun DatabaseConsoleDialog(
                     }
                 }
 
-                // Table Selector Chips (Horizontal Scroll)
+                if (openError != null) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.errorContainer,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = "Database error: $openError",
+                            color = MaterialTheme.colorScheme.onErrorContainer,
+                            style = MaterialTheme.typography.bodySmall,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                        )
+                    }
+                }
+
+                // Table Selector Chips
                 if (tables.isNotEmpty()) {
                     Row(
                         modifier = Modifier
@@ -145,11 +239,12 @@ fun DatabaseConsoleDialog(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         for (tbl in tables) {
+                            val quoted = SqliteDatabaseProvider.quoteIdentifier(tbl.name)
                             FilterChip(
                                 selected = selectedTable?.name == tbl.name,
                                 onClick = {
                                     selectedTable = tbl
-                                    queryText = "SELECT * FROM \"${tbl.name}\" LIMIT 50;"
+                                    queryText = "SELECT * FROM $quoted LIMIT 50;"
                                     runQuery(queryText)
                                 },
                                 leadingIcon = {
@@ -192,26 +287,26 @@ fun DatabaseConsoleDialog(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        // Quick queries
                         Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                             selectedTable?.let { tbl ->
+                                val quoted = SqliteDatabaseProvider.quoteIdentifier(tbl.name)
                                 SuggestionChip(
                                     onClick = {
-                                        queryText = "SELECT * FROM \"${tbl.name}\" LIMIT 50;"
+                                        queryText = "SELECT * FROM $quoted LIMIT 50;"
                                         runQuery(queryText)
                                     },
                                     label = { Text("SELECT *", fontSize = 11.sp) }
                                 )
                                 SuggestionChip(
                                     onClick = {
-                                        queryText = "SELECT count(*) FROM \"${tbl.name}\";"
+                                        queryText = "SELECT count(*) FROM $quoted;"
                                         runQuery(queryText)
                                     },
                                     label = { Text("COUNT(*)", fontSize = 11.sp) }
                                 )
                                 SuggestionChip(
                                     onClick = {
-                                        queryText = "PRAGMA table_info(\"${tbl.name}\");"
+                                        queryText = "PRAGMA table_info($quoted);"
                                         runQuery(queryText)
                                     },
                                     label = { Text("SCHEMA", fontSize = 11.sp) }
@@ -219,10 +314,9 @@ fun DatabaseConsoleDialog(
                             }
                         }
 
-                        // Run Button
                         Button(
                             onClick = { runQuery(queryText) },
-                            enabled = !isRunningQuery && queryText.isNotBlank(),
+                            enabled = !isRunningQuery && queryText.isNotBlank() && provider?.isConnected == true,
                             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
                         ) {
                             Icon(Icons.Default.PlayArrow, contentDescription = "Run", modifier = Modifier.size(16.dp))
@@ -248,8 +342,13 @@ fun DatabaseConsoleDialog(
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
+                            val statusText = when {
+                                result.error != null -> "Error: ${result.error}"
+                                result.columns.isNotEmpty() -> "${result.rows.size} rows returned in ${result.executionTimeMs}ms"
+                                else -> "${result.rowsAffected} row(s) affected in ${result.executionTimeMs}ms"
+                            }
                             Text(
-                                text = if (result.error != null) "Error: ${result.error}" else "${result.rows.size} rows returned in ${result.executionTimeMs}ms",
+                                text = statusText,
                                 style = MaterialTheme.typography.bodySmall,
                                 color = if (result.error != null) MaterialTheme.colorScheme.onErrorContainer else MaterialTheme.colorScheme.onSurfaceVariant,
                                 maxLines = 1,
@@ -261,9 +360,9 @@ fun DatabaseConsoleDialog(
                                 TextButton(
                                     onClick = {
                                         val csv = buildString {
-                                            append(result.columns.joinToString(",")).append("\n")
+                                            append(result.columns.joinToString(",") { SqliteDatabaseProvider.escapeCsvCell(it) }).append("\n")
                                             for (row in result.rows) {
-                                                append(row.joinToString(",") { "\"${it.replace("\"", "\"\"")}\"" }).append("\n")
+                                                append(row.joinToString(",") { SqliteDatabaseProvider.escapeCsvCell(it) }).append("\n")
                                             }
                                         }
                                         val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
@@ -281,7 +380,7 @@ fun DatabaseConsoleDialog(
                     }
                 }
 
-                // Results Grid Table (2D Scrollable)
+                // Results Grid Table
                 Box(
                     modifier = Modifier
                         .weight(1f)
@@ -302,7 +401,6 @@ fun DatabaseConsoleDialog(
                                 .fillMaxSize()
                                 .horizontalScroll(horizontalScroll)
                         ) {
-                            // Column Headers Row
                             Row(
                                 modifier = Modifier
                                     .background(MaterialTheme.colorScheme.primaryContainer)
@@ -328,7 +426,6 @@ fun DatabaseConsoleDialog(
 
                             HorizontalDivider()
 
-                            // Data Rows
                             LazyColumn(modifier = Modifier.fillMaxSize()) {
                                 items(result.rows.indices.toList()) { rowIdx ->
                                     val rowData = result.rows[rowIdx]

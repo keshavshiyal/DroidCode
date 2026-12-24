@@ -5,14 +5,14 @@ import java.util.Deque;
 
 /**
  * Memory-efficient, differential Undo/Redo manager for text buffers.
- * Instead of storing full-text snapshots on every keystroke (which causes severe
- * GC churn and OOM on large files), this engine stores piecewise character deltas
- * along with cursor position history.
+ * Stores piecewise character deltas with cursor history and enforces a total byte budget
+ * so large pastes or long editing sessions cannot trigger OutOfMemoryError.
  */
 public class UndoManager {
 
     private static final int MAX_HISTORY = 100;
     private static final int SNAPSHOT_THRESHOLD_BYTES = 2048;
+    private static final long MAX_MEMORY_CHARS = 8L * 1024L * 1024L; // ~16 MB UTF-16 budget
 
     public static class TextDelta {
         public final int offset;
@@ -35,6 +35,14 @@ public class UndoManager {
             this.priorCursorOffset = priorCursorOffset;
             this.newCursorOffset = newCursorOffset;
         }
+
+        long estimatedChars() {
+            long total = (long) deletedText.length() + insertedText.length();
+            if (fallbackPriorState != null) {
+                total += fallbackPriorState.length();
+            }
+            return total;
+        }
     }
 
     public static class UndoResult {
@@ -52,6 +60,7 @@ public class UndoManager {
 
     private String lastState = null;
     private int lastCursorOffset = -1;
+    private long currentHistoryChars = 0L;
 
     public synchronized void pushState(String state) {
         pushState(state, -1, -1);
@@ -76,11 +85,22 @@ public class UndoManager {
 
         int priorCursor = priorCursorOffset >= 0 ? priorCursorOffset : lastCursorOffset;
         TextDelta delta = computeDelta(lastState, state, priorCursor, newCursorOffset);
-        undoStack.push(delta);
-        if (undoStack.size() > MAX_HISTORY) {
-            undoStack.removeLast();
+
+        // Clear redo stack and reclaim its budget
+        while (!redoStack.isEmpty()) {
+            currentHistoryChars -= redoStack.pop().estimatedChars();
         }
-        redoStack.clear();
+        if (currentHistoryChars < 0) currentHistoryChars = 0;
+
+        undoStack.push(delta);
+        currentHistoryChars += delta.estimatedChars();
+
+        while (undoStack.size() > MAX_HISTORY || (currentHistoryChars > MAX_MEMORY_CHARS && undoStack.size() > 1)) {
+            TextDelta evicted = undoStack.removeLast();
+            currentHistoryChars -= evicted.estimatedChars();
+        }
+        if (currentHistoryChars < 0) currentHistoryChars = 0;
+
         lastState = state;
         lastCursorOffset = newCursorOffset;
     }
@@ -103,8 +123,11 @@ public class UndoManager {
             return new UndoResult(fallback, lastCursorOffset);
         }
 
-        TextDelta delta = undoStack.pop();
-        redoStack.push(delta);
+        TextDelta delta = undoStack.peek();
+        if (delta == null) {
+            String fallback = currentState != null ? currentState : (lastState != null ? lastState : "");
+            return new UndoResult(fallback, lastCursorOffset);
+        }
 
         String base = currentState != null ? currentState : lastState;
         if (base == null) base = "";
@@ -114,10 +137,12 @@ public class UndoManager {
             restoredCursor = delta.offset + delta.deletedText.length();
         }
 
-        // Check if delta applies cleanly
+        // Check if delta applies cleanly before committing stack transition
         if (delta.offset >= 0 &&
                 delta.offset + delta.insertedText.length() <= base.length() &&
                 base.startsWith(delta.insertedText, delta.offset)) {
+            undoStack.pop();
+            redoStack.push(delta);
             String undone = base.substring(0, delta.offset) +
                     delta.deletedText +
                     base.substring(delta.offset + delta.insertedText.length());
@@ -128,13 +153,14 @@ public class UndoManager {
 
         // Fallback to snapshot if available
         if (delta.fallbackPriorState != null) {
+            undoStack.pop();
+            redoStack.push(delta);
             lastState = delta.fallbackPriorState;
             lastCursorOffset = restoredCursor >= 0 ? Math.min(restoredCursor, lastState.length()) : -1;
             return new UndoResult(delta.fallbackPriorState, lastCursorOffset);
         }
 
-        lastState = base;
-        lastCursorOffset = restoredCursor >= 0 ? Math.min(restoredCursor, base.length()) : -1;
+        // Cannot apply cleanly without snapshot — do NOT corrupt undo/redo stacks
         return new UndoResult(base, lastCursorOffset);
     }
 
@@ -148,8 +174,11 @@ public class UndoManager {
             return new UndoResult(fallback, lastCursorOffset);
         }
 
-        TextDelta delta = redoStack.pop();
-        undoStack.push(delta);
+        TextDelta delta = redoStack.peek();
+        if (delta == null) {
+            String fallback = currentState != null ? currentState : (lastState != null ? lastState : "");
+            return new UndoResult(fallback, lastCursorOffset);
+        }
 
         String base = currentState != null ? currentState : lastState;
         if (base == null) base = "";
@@ -159,10 +188,12 @@ public class UndoManager {
             restoredCursor = delta.offset + delta.insertedText.length();
         }
 
-        // Check if delta applies cleanly
+        // Check if delta applies cleanly before committing stack transition
         if (delta.offset >= 0 &&
                 delta.offset + delta.deletedText.length() <= base.length() &&
                 base.startsWith(delta.deletedText, delta.offset)) {
+            redoStack.pop();
+            undoStack.push(delta);
             String redone = base.substring(0, delta.offset) +
                     delta.insertedText +
                     base.substring(delta.offset + delta.deletedText.length());
@@ -171,8 +202,7 @@ public class UndoManager {
             return new UndoResult(redone, lastCursorOffset);
         }
 
-        lastState = base;
-        lastCursorOffset = restoredCursor >= 0 ? Math.min(restoredCursor, base.length()) : -1;
+        // Cannot apply cleanly — leave stacks intact
         return new UndoResult(base, lastCursorOffset);
     }
 
@@ -181,6 +211,7 @@ public class UndoManager {
         redoStack.clear();
         lastState = null;
         lastCursorOffset = -1;
+        currentHistoryChars = 0L;
     }
 
     public static TextDelta computeDelta(String oldText, String newText) {

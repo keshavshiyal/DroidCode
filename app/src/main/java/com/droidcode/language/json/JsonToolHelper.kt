@@ -25,8 +25,11 @@ data class JsonValidationResult(
 
 object JsonToolHelper {
 
+    private const val MAX_TREE_DEPTH = 64
+
     /**
      * Formats JSON text with standard indentation (defaults to 2 spaces).
+     * Rejects unexpected trailing characters after the root value.
      */
     fun formatJson(content: String, indentSpaces: Int = 2): Result<String> {
         val trimmed = content.trim()
@@ -34,27 +37,12 @@ object JsonToolHelper {
 
         return try {
             val tokener = JSONTokener(trimmed)
-            val firstChar = trimmed[0]
-            val formatted = when (firstChar) {
-                '{' -> {
-                    val obj = JSONObject(tokener)
-                    obj.toString(indentSpaces)
-                }
-                '[' -> {
-                    val arr = JSONArray(tokener)
-                    arr.toString(indentSpaces)
-                }
-                else -> {
-                    // Try parsing as object or array
-                    val nextVal = tokener.nextValue()
-                    if (nextVal is JSONObject) {
-                        nextVal.toString(indentSpaces)
-                    } else if (nextVal is JSONArray) {
-                        nextVal.toString(indentSpaces)
-                    } else {
-                        return Result.failure(IllegalArgumentException("Content is not a JSON object or array"))
-                    }
-                }
+            val nextVal = tokener.nextValue()
+            ensureNoTrailingContent(tokener)
+            val formatted = when (nextVal) {
+                is JSONObject -> nextVal.toString(indentSpaces)
+                is JSONArray -> nextVal.toString(indentSpaces)
+                else -> return Result.failure(IllegalArgumentException("Content is not a JSON object or array"))
             }
             Result.success(formatted)
         } catch (e: Exception) {
@@ -64,6 +52,7 @@ object JsonToolHelper {
 
     /**
      * Minifies JSON text by removing insignificant whitespace outside string literals.
+     * Rejects unexpected trailing characters after the root value.
      */
     fun minifyJson(content: String): Result<String> {
         val trimmed = content.trim()
@@ -71,16 +60,12 @@ object JsonToolHelper {
 
         return try {
             val tokener = JSONTokener(trimmed)
-            val firstChar = trimmed[0]
-            val minified = when (firstChar) {
-                '{' -> JSONObject(tokener).toString()
-                '[' -> JSONArray(tokener).toString()
-                else -> {
-                    val nextVal = tokener.nextValue()
-                    if (nextVal is JSONObject) nextVal.toString()
-                    else if (nextVal is JSONArray) nextVal.toString()
-                    else return Result.failure(IllegalArgumentException("Content is not a JSON object or array"))
-                }
+            val nextVal = tokener.nextValue()
+            ensureNoTrailingContent(tokener)
+            val minified = when (nextVal) {
+                is JSONObject -> nextVal.toString()
+                is JSONArray -> nextVal.toString()
+                else -> return Result.failure(IllegalArgumentException("Content is not a JSON object or array"))
             }
             Result.success(minified)
         } catch (e: Exception) {
@@ -89,7 +74,7 @@ object JsonToolHelper {
     }
 
     /**
-     * Validates JSON text, reporting syntax errors with exact line and column numbers.
+     * Validates JSON text, reporting syntax errors with accurate line and column numbers.
      */
     fun validateJson(content: String): JsonValidationResult {
         val trimmed = content.trim()
@@ -108,15 +93,15 @@ object JsonToolHelper {
                     column = 1
                 )
             }
-            // Ensure no trailing unparsed tokens (e.g. extra closing braces)
             if (tokener.more()) {
                 val next = tokener.nextClean()
                 if (next != 0.toChar()) {
+                    val (line, col) = parseLineAndColFromTokener(tokener.toString(), trimmed)
                     return JsonValidationResult(
                         isValid = false,
-                        errorMessage = "Unexpected trailing characters after root JSON object",
-                        line = computeLine(content, tokener.toString()),
-                        column = 1
+                        errorMessage = "Unexpected trailing character '$next' after root JSON value",
+                        line = line,
+                        column = col
                     )
                 }
             }
@@ -134,7 +119,8 @@ object JsonToolHelper {
     }
 
     /**
-     * Builds an in-memory hierarchical tree representation from JSON text.
+     * Builds an in-memory hierarchical tree representation from JSON text,
+     * capped at [MAX_TREE_DEPTH] to prevent StackOverflowError on deeply nested payloads.
      */
     fun buildJsonTree(content: String): Result<JsonTreeNode> {
         val trimmed = content.trim()
@@ -145,14 +131,32 @@ object JsonToolHelper {
         return try {
             val tokener = JSONTokener(trimmed)
             val root = tokener.nextValue()
-            val treeNode = parseNode(key = "root", value = root)
+            ensureNoTrailingContent(tokener)
+            val treeNode = parseNode(key = "root", value = root, depth = 0)
             Result.success(treeNode)
         } catch (e: Exception) {
             Result.failure(e)
         }
     }
 
-    private fun parseNode(key: String?, value: Any?): JsonTreeNode {
+    private fun ensureNoTrailingContent(tokener: JSONTokener) {
+        if (tokener.more()) {
+            val next = tokener.nextClean()
+            if (next != 0.toChar()) {
+                throw IllegalArgumentException("Unexpected trailing character '$next' after root JSON value")
+            }
+        }
+    }
+
+    private fun parseNode(key: String?, value: Any?, depth: Int): JsonTreeNode {
+        if (depth >= MAX_TREE_DEPTH) {
+            return JsonTreeNode(
+                key = key,
+                value = null,
+                type = JsonNodeType.STRING,
+                summary = "[Max nesting depth $MAX_TREE_DEPTH reached]"
+            )
+        }
         return when (value) {
             null, JSONObject.NULL -> JsonTreeNode(
                 key = key,
@@ -166,7 +170,7 @@ object JsonToolHelper {
                 while (keys.hasNext()) {
                     val k = keys.next()
                     val v = value.opt(k)
-                    children.add(parseNode(key = k, value = v))
+                    children.add(parseNode(key = k, value = v, depth = depth + 1))
                 }
                 JsonTreeNode(
                     key = key,
@@ -180,7 +184,7 @@ object JsonToolHelper {
                 val children = ArrayList<JsonTreeNode>()
                 for (i in 0 until value.length()) {
                     val item = value.opt(i)
-                    children.add(parseNode(key = "[$i]", value = item))
+                    children.add(parseNode(key = "[$i]", value = item, depth = depth + 1))
                 }
                 JsonTreeNode(
                     key = key,
@@ -217,11 +221,20 @@ object JsonToolHelper {
         }
     }
 
+    private fun parseLineAndColFromTokener(tokenerDesc: String, content: String): Pair<Int, Int> {
+        val lineColMatch = Regex("character (\\d+) line (\\d+)").find(tokenerDesc)
+        if (lineColMatch != null) {
+            val col = lineColMatch.groupValues[1].toIntOrNull() ?: 1
+            val line = lineColMatch.groupValues[2].toIntOrNull() ?: 1
+            return Pair(line.coerceAtLeast(1), col.coerceAtLeast(1))
+        }
+        return parseLineAndColFromError(tokenerDesc, content)
+    }
+
     private fun parseLineAndColFromError(errorMsg: String, content: String): Pair<Int, Int> {
-        // org.json often throws: "at character 45 of ..."
-        val charMatch = Regex("at character (\\d+)").find(errorMsg)
+        val charMatch = Regex("at (?:character )?(\\d+)").find(errorMsg)
         if (charMatch != null) {
-            val charIdx = charMatch.groupValues[1].toIntOrNull() ?: 0
+            val charIdx = (charMatch.groupValues[1].toIntOrNull() ?: 0).coerceIn(0, content.length)
             val prefix = content.take(charIdx)
             val lines = prefix.split("\n")
             val line = lines.size
@@ -229,11 +242,5 @@ object JsonToolHelper {
             return Pair(line, col)
         }
         return Pair(1, 1)
-    }
-
-    private fun computeLine(content: String, remaining: String): Int {
-        val consumedLen = content.length - remaining.length
-        if (consumedLen <= 0) return 1
-        return content.take(consumedLen).count { it == '\n' } + 1
     }
 }

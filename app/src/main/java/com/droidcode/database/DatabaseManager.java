@@ -1,6 +1,7 @@
 package com.droidcode.database;
 
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 
 public class DatabaseManager {
@@ -8,7 +9,7 @@ public class DatabaseManager {
     private static final DatabaseManager INSTANCE = new DatabaseManager();
 
     private final List<DatabaseProvider> providers = new ArrayList<>();
-    private DatabaseProvider activeProvider;
+    private volatile DatabaseProvider activeProvider;
 
     private DatabaseManager() {}
 
@@ -16,8 +17,8 @@ public class DatabaseManager {
         return INSTANCE;
     }
 
-    public List<DatabaseProvider> getProviders() {
-        return providers;
+    public synchronized List<DatabaseProvider> getProviders() {
+        return Collections.unmodifiableList(new ArrayList<>(providers));
     }
 
     public DatabaseProvider getActiveProvider() {
@@ -25,7 +26,8 @@ public class DatabaseManager {
     }
 
     public boolean hasActiveConnection() {
-        return activeProvider != null && activeProvider.isConnected();
+        DatabaseProvider provider = activeProvider;
+        return provider != null && provider.isConnected();
     }
 
     public synchronized void registerProvider(DatabaseProvider provider) {
@@ -52,9 +54,10 @@ public class DatabaseManager {
     }
 
     public String getStatusMessage() {
-        if (!hasActiveConnection()) {
+        DatabaseProvider provider = activeProvider;
+        if (provider == null || !provider.isConnected()) {
             return "No active database connection.";
         }
-        return "Connected to " + activeProvider.getDisplayName();
+        return "Connected to " + provider.getDisplayName();
     }
 }

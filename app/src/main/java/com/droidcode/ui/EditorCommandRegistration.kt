@@ -39,7 +39,7 @@ object EditorCommandRegistration {
         onExecuteAction: (actionType: String) -> Unit
     ) {
         val registry = CommandRegistry.getInstance()
-        registry.clear()
+        // Do NOT call registry.clear() — MainShell registers workspace/view/build/git commands in the same registry.
 
         val isGitRepo = {
             val proj = workspaceMgr.currentProject
@@ -48,9 +48,9 @@ object EditorCommandRegistration {
 
         val hasClipboard = {
             try {
-                val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                val clip = clipboard.primaryClip
-                clip != null && clip.itemCount > 0 && !clip.getItemAt(0).text.isNullOrEmpty()
+                val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                val clip = clipboard?.primaryClip
+                clip != null && clip.itemCount > 0 && !clip.getItemAt(0).coerceToText(context).isNullOrEmpty()
             } catch (e: Exception) {
                 false
             }
@@ -325,16 +325,38 @@ object EditorCommandRegistration {
         ) { editorMgr.saveAllTabs() })
 
         registry.registerCommand(Command(
-            "file.revert", "Revert/Reload from Disk", "File", "Ctrl+R",
+            "file.revert", "Revert/Reload from Disk", "File", "Ctrl+Alt+R",
             { editorMgr.activeTab?.file?.exists() == true }
-        ) { editorMgr.reloadActiveTab() })
+        ) {
+            val tab = editorMgr.activeTab
+            if (tab?.isModified == true) {
+                android.widget.Toast.makeText(
+                    context,
+                    "Save or discard changes before reverting '${tab.fileName}'",
+                    android.widget.Toast.LENGTH_LONG
+                ).show()
+            } else {
+                editorMgr.reloadActiveTab()
+            }
+        })
 
         registry.registerCommand(Command(
             "file.close_tab", "Close Tab", "File", "Ctrl+W",
             { editorMgr.activeTab != null }
         ) {
             val idx = editorMgr.activeTabIndex
-            if (idx >= 0) editorMgr.closeTab(idx)
+            val tab = editorMgr.activeTab
+            if (idx >= 0 && tab != null) {
+                if (tab.isModified) {
+                    android.widget.Toast.makeText(
+                        context,
+                        "Unsaved changes in '${tab.fileName}'. Save before closing from Command Palette.",
+                        android.widget.Toast.LENGTH_LONG
+                    ).show()
+                } else {
+                    editorMgr.closeTab(idx)
+                }
+            }
         })
 
         registry.registerCommand(Command(
@@ -342,7 +364,16 @@ object EditorCommandRegistration {
             { editorMgr.tabs.size > 1 }
         ) {
             val idx = editorMgr.activeTabIndex
-            if (idx >= 0) editorMgr.closeOtherTabs(idx)
+            val hasDirtyOther = editorMgr.tabs.indices.any { it != idx && editorMgr.tabs[it].isModified }
+            if (hasDirtyOther) {
+                android.widget.Toast.makeText(
+                    context,
+                    "Save all modified tabs before closing other tabs.",
+                    android.widget.Toast.LENGTH_LONG
+                ).show()
+            } else if (idx >= 0) {
+                editorMgr.closeOtherTabs(idx)
+            }
         })
 
         registry.registerCommand(Command(
@@ -350,7 +381,16 @@ object EditorCommandRegistration {
             { editorMgr.activeTabIndex >= 0 && editorMgr.activeTabIndex < editorMgr.tabs.size - 1 }
         ) {
             val idx = editorMgr.activeTabIndex
-            if (idx >= 0) editorMgr.closeTabsToRight(idx)
+            val hasDirtyRight = editorMgr.tabs.indices.any { it > idx && editorMgr.tabs[it].isModified }
+            if (hasDirtyRight) {
+                android.widget.Toast.makeText(
+                    context,
+                    "Save modified tabs to the right before closing them.",
+                    android.widget.Toast.LENGTH_LONG
+                ).show()
+            } else if (idx >= 0) {
+                editorMgr.closeTabsToRight(idx)
+            }
         })
 
         // --- Developer Tools ---

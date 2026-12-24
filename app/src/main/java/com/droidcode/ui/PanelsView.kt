@@ -42,9 +42,13 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.runtime.collectAsState
 import androidx.compose.ui.unit.sp
 import com.droidcode.database.DatabaseManager
+import com.droidcode.editor.EditorManager
 import com.droidcode.git.GitService
+import com.droidcode.language.js.JsSyntaxChecker
+import com.droidcode.language.json.JsonToolHelper
 import com.droidcode.project.WorkspaceManager
 import com.droidcode.terminal.TerminalService
 
@@ -397,8 +401,9 @@ fun BottomPanel(
 private fun GitPanelView() {
     val workspaceMgr = remember { WorkspaceManager.getInstance() }
     val gitService = remember { GitService.getInstance() }
-    val status = remember(workspaceMgr.currentProject) {
-        gitService.inspectWorkspace(workspaceMgr.currentProject)
+    val currentProj by workspaceMgr.currentProjectFlow.collectAsState()
+    val status = remember(currentProj) {
+        gitService.inspectWorkspace(currentProj)
     }
 
     Column {
@@ -432,9 +437,9 @@ private fun GitPanelView() {
             }
             Spacer(modifier = Modifier.height(8.dp))
             Text(
-                text = "Changes: 0 staged, 0 modified, 0 untracked",
+                text = "Working tree diff tracking requires JGit integration (not yet enabled).",
                 fontSize = 12.sp,
-                color = MaterialTheme.colorScheme.onSurface
+                color = MaterialTheme.colorScheme.onSurfaceVariant
             )
         }
     }
@@ -470,11 +475,56 @@ private fun DatabasePanelView() {
 
 @Composable
 private fun ProblemsPanelView() {
-    Column {
-        Text(
-            text = "No problems detected in workspace.",
-            fontSize = 13.sp,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
-        )
+    val editorMgr = remember { EditorManager.getInstance() }
+    val activeTab = editorMgr.activeTab
+    val contentVersion = activeTab?.contentVersion ?: -1L
+    val lang = activeTab?.languageId?.lowercase() ?: ""
+
+    val diagnostics = remember(activeTab?.filePath, contentVersion, lang) {
+        if (activeTab == null) {
+            emptyList()
+        } else if (lang in setOf("javascript", "typescript", "js", "ts", "jsx", "tsx")) {
+            JsSyntaxChecker.checkSyntax(activeTab.content).map {
+                "${it.severity.name} [${activeTab.fileName}:${it.line}:${it.column}] ${it.message}"
+            }
+        } else if (lang == "json") {
+            val res = JsonToolHelper.validateJson(activeTab.content)
+            if (res.isValid) emptyList()
+            else listOf("ERROR [${activeTab.fileName}:${res.line}:${res.column}] ${res.errorMessage ?: "Invalid JSON"}")
+        } else {
+            emptyList()
+        }
+    }
+
+    Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
+        if (activeTab == null) {
+            Text(
+                text = "Open a JS/TS or JSON file to view live diagnostics.",
+                fontSize = 13.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        } else if (lang !in setOf("javascript", "typescript", "js", "ts", "jsx", "tsx", "json")) {
+            Text(
+                text = "Live diagnostics are currently active for JS/TS and JSON files (active: ${activeTab.fileName}).",
+                fontSize = 12.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        } else if (diagnostics.isEmpty()) {
+            Text(
+                text = "No syntax problems detected in ${activeTab.fileName}.",
+                fontSize = 13.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        } else {
+            diagnostics.forEach { msg ->
+                Text(
+                    text = msg,
+                    fontSize = 12.sp,
+                    fontFamily = FontFamily.Monospace,
+                    color = MaterialTheme.colorScheme.error,
+                    modifier = Modifier.padding(vertical = 2.dp)
+                )
+            }
+        }
     }
 }

@@ -1,11 +1,15 @@
 package com.droidcode.core;
 
+import android.util.Log;
+
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 
 public class EventBus {
+
+    private static final String TAG = "EventBus";
 
     public interface EventListener<T> {
         void onEvent(T event);
@@ -23,10 +27,12 @@ public class EventBus {
 
     @SuppressWarnings("unchecked")
     public <T> void subscribe(Class<T> eventType, EventListener<T> listener) {
+        if (eventType == null || listener == null) return;
         listeners.computeIfAbsent(eventType, k -> new CopyOnWriteArrayList<>()).add(listener);
     }
 
     public <T> void unsubscribe(Class<T> eventType, EventListener<T> listener) {
+        if (eventType == null || listener == null) return;
         List<EventListener<?>> list = listeners.get(eventType);
         if (list != null) {
             list.remove(listener);
@@ -39,7 +45,11 @@ public class EventBus {
         List<EventListener<?>> list = listeners.get(event.getClass());
         if (list != null) {
             for (EventListener<?> listener : list) {
-                ((EventListener<T>) listener).onEvent(event);
+                try {
+                    ((EventListener<T>) listener).onEvent(event);
+                } catch (RuntimeException e) {
+                    Log.e(TAG, "EventListener threw while handling " + event.getClass().getSimpleName(), e);
+                }
             }
         }
     }

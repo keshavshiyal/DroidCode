@@ -152,17 +152,19 @@ class LocalFileSystemTest {
     }
 
     @Test
-    fun testListDirectoryRecursiveRepairsAccidentalTxt() {
-        val root = tempFolder.newFolder("repair_test")
-        val brokenFile = File(root, "temp.bat.txt")
-        brokenFile.createNewFile()
-        assertTrue(brokenFile.exists())
+    fun testListDirectoryRecursiveDoesNotMutateFiles() {
+        val root = tempFolder.newFolder("readonly_list_test")
+        val batTxt = File(root, "temp.bat.txt")
+        val reportTxt = File(root, "report.2026.txt")
+        batTxt.createNewFile()
+        reportTxt.createNewFile()
 
         val nodes = fs.listDirectoryRecursive(root)
-        assertEquals(1, nodes.size)
-        assertEquals("temp.bat", nodes[0].name)
-        assertFalse(brokenFile.exists())
-        assertTrue(File(root, "temp.bat").exists())
+        assertEquals(2, nodes.size)
+        assertTrue(batTxt.exists())
+        assertTrue(reportTxt.exists())
+        assertFalse(File(root, "temp.bat").exists())
+        assertFalse(File(root, "report.2026").exists())
     }
 
     @Test

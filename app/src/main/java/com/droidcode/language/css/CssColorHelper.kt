@@ -189,19 +189,22 @@ object CssColorHelper {
     }
 
     private fun hslToRgb(h: Float, s: Float, l: Float): IntArray {
-        val c = (1f - kotlin.math.abs(2f * l - 1f)) * s
-        val x = c * (1f - kotlin.math.abs((h / 60f) % 2f - 1f))
-        val m = l - c / 2f
+        val hue = ((h % 360f) + 360f) % 360f
+        val sat = s.coerceIn(0f, 1f)
+        val light = l.coerceIn(0f, 1f)
+        val c = (1f - kotlin.math.abs(2f * light - 1f)) * sat
+        val x = c * (1f - kotlin.math.abs((hue / 60f) % 2f - 1f))
+        val m = light - c / 2f
         var r = 0f
         var g = 0f
         var b = 0f
 
         when {
-            h < 60f -> { r = c; g = x; b = 0f }
-            h < 120f -> { r = x; g = c; b = 0f }
-            h < 180f -> { r = 0f; g = c; b = x }
-            h < 240f -> { r = 0f; g = x; b = c }
-            h < 300f -> { r = x; g = 0f; b = c }
+            hue < 60f -> { r = c; g = x; b = 0f }
+            hue < 120f -> { r = x; g = c; b = 0f }
+            hue < 180f -> { r = 0f; g = c; b = x }
+            hue < 240f -> { r = 0f; g = x; b = c }
+            hue < 300f -> { r = x; g = 0f; b = c }
             else -> { r = c; g = 0f; b = x }
         }
 

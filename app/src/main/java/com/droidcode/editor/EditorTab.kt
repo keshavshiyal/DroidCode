@@ -32,8 +32,16 @@ class EditorTab(
     var isReadOnly: Boolean by mutableStateOf(false)
     var isReadError: Boolean by mutableStateOf(false)
     var readErrorMessage: String? by mutableStateOf(null)
+    var hasDecodingWarning: Boolean by mutableStateOf(false)
 
     var contentVersion: Long by mutableStateOf(0L)
+        private set
+
+    /**
+     * Tracks only external mutations (reload, format, undo/redo, JSON tools, etc.)
+     * so CodeEditorView never resets its active typing buffer due to its own debounced echo.
+     */
+    var externalContentVersion: Long by mutableStateOf(0L)
         private set
 
     private var _lineStartOffsets: IntArray? = null
@@ -53,6 +61,8 @@ class EditorTab(
         this._lineStartOffsets = null
         this.viewerType = FileViewerType.TEXT
         this.contentVersion++
+        this.externalContentVersion++
+        this.isModified = false
         calculateLineColumn()
     }
 
@@ -93,12 +103,25 @@ class EditorTab(
     val foldedLines = mutableStateListOf<Int>()
 
     fun getContentWithLineEndings(): String {
-        val normalized = content.replace("\r\n", "\n").replace("\r", "\n")
-        return if (lineEnding.equals("CRLF", ignoreCase = true)) {
-            normalized.replace("\n", "\r\n")
-        } else {
-            normalized
+        val isCrlf = lineEnding.equals("CRLF", ignoreCase = true)
+        val src = content
+        val sb = StringBuilder(src.length + 16)
+        var i = 0
+        while (i < src.length) {
+            val c = src[i]
+            if (c == '\r') {
+                if (i + 1 < src.length && src[i + 1] == '\n') {
+                    i++
+                }
+                sb.append(if (isCrlf) "\r\n" else "\n")
+            } else if (c == '\n') {
+                sb.append(if (isCrlf) "\r\n" else "\n")
+            } else {
+                sb.append(c)
+            }
+            i++
         }
+        return sb.toString()
     }
 
     data class SelectionRequest(val start: Int, val end: Int, val requestVersion: Long)
@@ -108,24 +131,33 @@ class EditorTab(
     private var selectionRequestCounter: Long = 0L
 
     fun requestSelection(start: Int, end: Int) {
-        updateSelection(start, end)
-        pendingSelectionRequest = SelectionRequest(start, end, ++selectionRequestCounter)
+        val maxLen = content.length
+        val clampedStart = start.coerceIn(0, maxLen)
+        val clampedEnd = end.coerceIn(0, maxLen)
+        updateSelection(clampedStart, clampedEnd)
+        pendingSelectionRequest = SelectionRequest(clampedStart, clampedEnd, ++selectionRequestCounter)
     }
 
     fun updateSelection(start: Int, end: Int) {
-        this.selectionStart = start
-        this.selectionEnd = end
+        val maxLen = content.length
+        this.selectionStart = start.coerceIn(0, maxLen)
+        this.selectionEnd = end.coerceIn(0, maxLen)
         this.cursorPosition = this.selectionEnd
-        if (start != end && content.isNotEmpty() && lineStartOffsets.isNotEmpty()) {
-            calculateLineColumn()
-        }
+        calculateLineColumn()
     }
 
-    fun updateContent(newContent: String) {
+    /**
+     * Updates content from either an external mutation (default) or the active editor view itself.
+     * Passing [fromEditorView] = true suppresses unnecessary full buffer resets in CodeEditorView.
+     */
+    fun updateContent(newContent: String, fromEditorView: Boolean = false) {
         if (this.content == newContent) return
         this.content = newContent
         this._lineStartOffsets = null
         this.contentVersion++
+        if (!fromEditorView) {
+            this.externalContentVersion++
+        }
         this.isModified = (this.content != this.originalContent)
         calculateLineColumn()
     }
@@ -214,7 +246,18 @@ class EditorTab(
                     val read = stream.read(buf, 0, 1024)
                     if (read <= 0) ByteArray(0) else buf.copyOf(read)
                 }
-                if (bytes.contains(0.toByte())) {
+                // Recognize UTF-16LE / UTF-16BE / UTF-8 BOMs before null-byte binary detection
+                val hasUtf16Bom = bytes.size >= 2 && (
+                    ((bytes[0].toInt() and 0xFF) == 0xFF && (bytes[1].toInt() and 0xFF) == 0xFE) ||
+                    ((bytes[0].toInt() and 0xFF) == 0xFE && (bytes[1].toInt() and 0xFF) == 0xFF)
+                )
+                val hasUtf8Bom = bytes.size >= 3 &&
+                    (bytes[0].toInt() and 0xFF) == 0xEF &&
+                    (bytes[1].toInt() and 0xFF) == 0xBB &&
+                    (bytes[2].toInt() and 0xFF) == 0xBF
+                if (hasUtf16Bom || hasUtf8Bom) {
+                    FileViewerType.TEXT
+                } else if (bytes.contains(0.toByte())) {
                     FileViewerType.UNSUPPORTED
                 } else {
                     FileViewerType.TEXT

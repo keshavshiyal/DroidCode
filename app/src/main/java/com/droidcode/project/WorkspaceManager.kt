@@ -3,8 +3,11 @@ package com.droidcode.project
 import android.content.Context
 import com.droidcode.db.AppDatabase
 import com.droidcode.db.WorkspaceEntity
+import com.droidcode.editor.EditorManager
 import com.droidcode.filesystem.FileNode
 import com.droidcode.filesystem.LocalFileSystem
+import com.droidcode.filesystem.PathValidator
+import com.droidcode.filesystem.SafUtils
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -49,7 +52,7 @@ class WorkspaceManager @Inject constructor() {
         if (directory == null || !directory.exists() || !directory.isDirectory) {
             throw IllegalArgumentException("Target directory does not exist or is invalid")
         }
-        if (directory.name in IGNORED_INTERNAL_DIRS) {
+        if (directory.name in IGNORED_INTERNAL_DIRS || PathValidator.isForbiddenInternalPath(context, directory)) {
             throw IllegalArgumentException("Cannot open internal system directory '${directory.name}' as workspace")
         }
 
@@ -127,7 +130,6 @@ class WorkspaceManager @Inject constructor() {
             val filesDir = context.filesDir ?: return@withContext
             val db = AppDatabase.getInstance(context)
 
-            // Purge any stale internal logs directories that were historically tracked
             val debugDirPath = File(filesDir, "debug_logs").absolutePath
             db.workspaceDao().deleteWorkspaceByPath(debugDirPath)
 
@@ -135,9 +137,18 @@ class WorkspaceManager @Inject constructor() {
 
             val candidates = mutableListOf<File>()
             filesDir.listFiles()?.forEach { file ->
-                if (file.isDirectory && !file.name.startsWith(".") && file.name !in IGNORED_INTERNAL_DIRS) {
+                if (file.isDirectory
+                    && !PathValidator.isSymbolicLink(file)
+                    && !file.name.startsWith(".")
+                    && file.name !in IGNORED_INTERNAL_DIRS
+                ) {
                     if (file.name == "saf_projects") {
-                        file.listFiles()?.filter { it.isDirectory && !it.name.startsWith(".") && it.name !in IGNORED_INTERNAL_DIRS }?.let { candidates.addAll(it) }
+                        file.listFiles()?.filter {
+                            it.isDirectory
+                                && !PathValidator.isSymbolicLink(it)
+                                && !it.name.startsWith(".")
+                                && it.name !in IGNORED_INTERNAL_DIRS
+                        }?.let { candidates.addAll(it) }
                     } else {
                         candidates.add(file)
                     }
@@ -169,12 +180,29 @@ class WorkspaceManager @Inject constructor() {
         if (path == null) return@withContext false
         try {
             val file = File(path)
+            if (!PathValidator.isSafeWorkspaceToDelete(context, file)) {
+                android.util.Log.w("WorkspaceManager", "Blocked unsafe permanent deletion request: $path")
+                return@withContext false
+            }
+
             var deleted = false
             if (file.exists()) {
-                deleted = file.deleteRecursively()
+                deleted = fileSystem.deleteDirectory(file)
             }
             val db = AppDatabase.getInstance(context)
             db.workspaceDao().deleteWorkspaceByPath(path)
+            SafUtils.removeSafTree(context, path)
+
+            // Close any open editor tabs belonging to the deleted workspace
+            val editorMgr = EditorManager.getInstance()
+            withContext(Dispatchers.Main) {
+                val tabsToClose = editorMgr.tabs.indices.filter { idx ->
+                    val tabFile = editorMgr.tabs[idx].file
+                    PathValidator.isSameOrInside(tabFile, file)
+                }.sortedDescending()
+                tabsToClose.forEach { editorMgr.closeTab(it) }
+            }
+
             if (_currentProject?.path == path) {
                 closeWorkspace()
             }
@@ -186,15 +214,7 @@ class WorkspaceManager @Inject constructor() {
     }
 
     companion object {
-        val IGNORED_INTERNAL_DIRS = setOf(
-            "code_cache",
-            "debug_logs",
-            "databases",
-            "shared_prefs",
-            "app_webview",
-            "cache",
-            "no_backup"
-        )
+        val IGNORED_INTERNAL_DIRS = PathValidator.FORBIDDEN_INTERNAL_DIRS
 
         @Volatile
         private var INSTANCE: WorkspaceManager? = null

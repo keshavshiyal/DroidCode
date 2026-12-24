@@ -91,10 +91,12 @@ public class SettingsManager {
     }
 
     public void saveSettings(Context context) {
+        int clampedFontSize = Math.max(8, Math.min(48, currentSettings.getFontSizeSp()));
+        currentSettings.setFontSizeSp(clampedFontSize);
         SharedPreferences prefs = context.getApplicationContext().getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE);
         prefs.edit()
                 .putString(KEY_THEME, currentSettings.getThemeMode().name())
-                .putInt(KEY_FONT_SIZE, currentSettings.getFontSizeSp())
+                .putInt(KEY_FONT_SIZE, clampedFontSize)
                 .putBoolean(KEY_WORD_WRAP, currentSettings.isWordWrap())
                 .putBoolean(KEY_KEYBAR_ENABLE, currentSettings.isQuickKeyBarEnabled())
                 .putString(KEY_KEYBAR_DENSITY, currentSettings.getQuickKeyBarDensity().name())

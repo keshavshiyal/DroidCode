@@ -49,8 +49,11 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import com.droidcode.filesystem.PathValidator
 import java.io.File
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 
 data class SearchResultMatch(
@@ -91,33 +94,50 @@ fun WorkspaceSearchDialog(
 
     LaunchedEffect(query, matchCase, wholeWord, useRegex, rootDirectory) {
         results.clear()
-        if (query.trim().isEmpty() || rootDirectory == null || !rootDirectory.exists()) {
+        val trimmedQuery = query.trim()
+        if (trimmedQuery.isEmpty() || rootDirectory == null || !rootDirectory.exists()) {
             isSearching = false
             return@LaunchedEffect
         }
 
         isSearching = true
-        withContext(Dispatchers.IO) {
-            val q = query.trim()
+        // Debounce keystrokes before scanning disk
+        delay(250L)
+
+        val found = withContext(Dispatchers.IO) {
             val regex = try {
                 when {
-                    useRegex -> Regex(q, if (matchCase) emptySet() else setOf(RegexOption.IGNORE_CASE))
+                    useRegex -> {
+                        if (trimmedQuery.length > 200) null
+                        else Regex(trimmedQuery, if (matchCase) emptySet() else setOf(RegexOption.IGNORE_CASE))
+                    }
                     wholeWord -> {
-                        val escaped = Regex.escape(q)
+                        val escaped = Regex.escape(trimmedQuery)
                         Regex("\\b$escaped\\b", if (matchCase) emptySet() else setOf(RegexOption.IGNORE_CASE))
                     }
                     else -> null
                 }
-            } catch (e: Exception) {
+            } catch (_: Exception) {
                 null
             }
 
-            val found = mutableListOf<SearchResultMatch>()
+            if (useRegex && regex == null) {
+                return@withContext emptyList<SearchResultMatch>()
+            }
+
+            val collected = mutableListOf<SearchResultMatch>()
+            val visitedDirs = mutableSetOf<String>()
+
             fun scanDir(dir: File) {
-                if (found.size >= 500) return
+                coroutineContext.ensureActive()
+                if (collected.size >= 500) return
+                val canonical = PathValidator.safeCanonicalPath(dir)
+                if (!visitedDirs.add(canonical)) return
                 val children = dir.listFiles() ?: return
                 for (child in children) {
-                    if (found.size >= 500) break
+                    coroutineContext.ensureActive()
+                    if (collected.size >= 500) break
+                    if (PathValidator.isSymbolicLink(child)) continue
                     if (child.isDirectory) {
                         if (!IGNORED_DIRECTORIES.contains(child.name)) {
                             scanDir(child)
@@ -133,32 +153,36 @@ fun WorkspaceSearchDialog(
                             var lineNum = 1
                             child.useLines { lines ->
                                 for (line in lines) {
-                                    if (found.size >= 500) break
+                                    coroutineContext.ensureActive()
+                                    if (collected.size >= 500) break
+                                    val trimmedLine = line.trimEnd()
                                     if (regex != null) {
-                                        val match = regex.find(line)
+                                        val match = regex.find(InterruptibleCharSequence(trimmedLine) {
+                                            coroutineContext.ensureActive()
+                                        })
                                         if (match != null) {
-                                            found.add(
+                                            collected.add(
                                                 SearchResultMatch(
                                                     file = child,
                                                     relativePath = rel,
                                                     lineNumber = lineNum,
-                                                    lineContent = line.trimEnd(),
+                                                    lineContent = trimmedLine,
                                                     matchStartInLine = match.range.first,
                                                     matchLength = match.value.length
                                                 )
                                             )
                                         }
                                     } else {
-                                        val idx = line.indexOf(q, ignoreCase = !matchCase)
+                                        val idx = trimmedLine.indexOf(trimmedQuery, ignoreCase = !matchCase)
                                         if (idx >= 0) {
-                                            found.add(
+                                            collected.add(
                                                 SearchResultMatch(
                                                     file = child,
                                                     relativePath = rel,
                                                     lineNumber = lineNum,
-                                                    lineContent = line.trimEnd(),
+                                                    lineContent = trimmedLine,
                                                     matchStartInLine = idx,
-                                                    matchLength = q.length
+                                                    matchLength = trimmedQuery.length
                                                 )
                                             )
                                         }
@@ -166,7 +190,9 @@ fun WorkspaceSearchDialog(
                                     lineNum++
                                 }
                             }
-                        } catch (e: Exception) {
+                        } catch (e: kotlinx.coroutines.CancellationException) {
+                            throw e
+                        } catch (_: Exception) {
                             // Skip unreadable files safely
                         }
                     }
@@ -174,12 +200,12 @@ fun WorkspaceSearchDialog(
             }
 
             scanDir(rootDirectory)
-            withContext(Dispatchers.Main) {
-                results.clear()
-                results.addAll(found)
-                isSearching = false
-            }
+            collected
         }
+
+        results.clear()
+        results.addAll(found)
+        isSearching = false
     }
 
     Dialog(
@@ -375,4 +401,32 @@ fun WorkspaceSearchDialog(
             }
         }
     }
+}
+
+/**
+ * CharSequence wrapper that checks cancellation and wall-clock deadline periodically
+ * during regex evaluation to mitigate catastrophic backtracking (ReDoS).
+ */
+private class InterruptibleCharSequence(
+    private val inner: CharSequence,
+    private val timeoutMs: Long = 150L,
+    private val onCheckCancelled: () -> Unit
+) : CharSequence {
+    private val deadline = System.currentTimeMillis() + timeoutMs
+    private var ops = 0
+
+    override val length: Int get() = inner.length
+
+    override fun get(index: Int): Char {
+        if ((++ops and 0x3FF) == 0) {
+            onCheckCancelled()
+            if (System.currentTimeMillis() > deadline) {
+                throw IllegalStateException("Regex evaluation timed out")
+            }
+        }
+        return inner[index]
+    }
+
+    override fun subSequence(startIndex: Int, endIndex: Int): CharSequence =
+        InterruptibleCharSequence(inner.subSequence(startIndex, endIndex), timeoutMs, onCheckCancelled)
 }

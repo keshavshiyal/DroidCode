@@ -56,7 +56,7 @@ fun DroidCodeEditor(
                 this.shiftActive = shiftActive
                 this.altActive = altActive
                 this.searchQuery = if (tab.showFindBar) tab.findQuery else null
-                this.setBufferText(tab.content, tab.filePath, tab.contentVersion)
+                this.setBufferText(tab.content, tab.filePath, tab.externalContentVersion)
 
                 this.onFileContentChanged = { path, text ->
                     if (path == tab.filePath) {
@@ -109,19 +109,19 @@ fun DroidCodeEditor(
             view.altActive = altActive
             view.searchQuery = if (tab.showFindBar) tab.findQuery else null
 
-            // Sync buffer if file changed or external content change
+            // Sync buffer only when file changed or a genuinely external content mutation occurred
             val isDifferentFile = view.currentFilePath != tab.filePath
-            val isContentChanged = view.lastSyncedContentVersion != tab.contentVersion
+            val isExternalContentChanged = view.lastSyncedContentVersion != tab.externalContentVersion
             if (isDifferentFile) {
-                view.setBufferText(tab.content, tab.filePath, tab.contentVersion)
+                view.setBufferText(tab.content, tab.filePath, tab.externalContentVersion)
                 if (tab.scrollX > 0 || tab.scrollY > 0) {
                     view.setScrollPositions(tab.scrollX, tab.scrollY)
                 }
                 if (tab.line > 0 && tab.column > 0) {
                     view.setCursorPosition(CursorPos(tab.line - 1, tab.column - 1))
                 }
-            } else if (isContentChanged) {
-                view.setBufferText(tab.content, tab.filePath, tab.contentVersion)
+            } else if (isExternalContentChanged) {
+                view.setBufferText(tab.content, tab.filePath, tab.externalContentVersion)
             }
 
             view.onFileContentChanged = { path, text ->

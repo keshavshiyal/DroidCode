@@ -33,6 +33,7 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.PictureAsPdf
+import androidx.compose.material.icons.filled.Storage
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
@@ -40,12 +41,14 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -62,23 +65,35 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.FileProvider
 import coil.compose.AsyncImage
+import com.droidcode.filesystem.PathValidator
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import java.io.File
+import java.util.Locale
+
+private const val MAX_PDF_RENDER_DIMENSION = 2048
 
 fun openWithExternalApp(context: Context, file: File) {
     if (!file.exists()) {
         Toast.makeText(context, "File does not exist", Toast.LENGTH_SHORT).show()
         return
     }
+    if (!PathValidator.isAllowedForExternalOpen(context, file)) {
+        Toast.makeText(context, "Cannot share internal or restricted file externally.", Toast.LENGTH_LONG).show()
+        return
+    }
     try {
         val authority = "${context.packageName}.fileprovider"
-        val uri: Uri = try {
-            FileProvider.getUriForFile(context, authority, file)
-        } catch (e: Exception) {
-            Uri.fromFile(file)
-        }
+        val uri: Uri = FileProvider.getUriForFile(context, authority, file)
 
         val ext = file.extension.lowercase()
-        val mimeType = MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext) ?: "*/*"
+        val mimeType = MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext) ?: when (ext) {
+            "png", "jpg", "jpeg", "gif", "webp", "bmp", "svg" -> "image/*"
+            "mp4", "mkv", "webm", "avi", "mov", "3gp" -> "video/*"
+            "pdf" -> "application/pdf"
+            "zip", "rar", "7z", "tar", "gz" -> "application/zip"
+            else -> "*/*"
+        }
 
         val intent = Intent(Intent.ACTION_VIEW).apply {
             setDataAndType(uri, mimeType)
@@ -100,17 +115,21 @@ fun ImageViewer(file: File, modifier: Modifier = Modifier) {
     var hasLoadError by remember(file.path) { mutableStateOf(false) }
 
     LaunchedEffect(file.path) {
-        try {
-            val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-            BitmapFactory.decodeFile(file.absolutePath, options)
-            if (options.outWidth > 0 && options.outHeight > 0) {
-                bitmapDimensions = Pair(options.outWidth, options.outHeight)
-            } else {
-                android.util.Log.w("MediaViewer", "Image dimensions non-positive or unsupported for ${file.name}")
+        val dims = withContext(Dispatchers.IO) {
+            try {
+                val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                BitmapFactory.decodeFile(file.absolutePath, options)
+                if (options.outWidth > 0 && options.outHeight > 0) {
+                    Pair(options.outWidth, options.outHeight)
+                } else {
+                    null
+                }
+            } catch (e: Exception) {
+                android.util.Log.w("MediaViewer", "Failed to decode image bounds for ${file.name}", e)
+                null
             }
-        } catch (e: Exception) {
-            android.util.Log.w("MediaViewer", "Failed to decode image bounds for ${file.name}", e)
         }
+        bitmapDimensions = dims
     }
 
     val fileSizeKb = file.length() / 1024
@@ -216,7 +235,20 @@ fun ImageViewer(file: File, modifier: Modifier = Modifier) {
 @Composable
 fun VideoViewer(file: File, modifier: Modifier = Modifier) {
     val context = LocalContext.current
-    val fileSizeMb = String.format("%.2f MB", file.length().toDouble() / (1024 * 1024))
+    val fileSizeMb = String.format(Locale.US, "%.2f MB", file.length().toDouble() / (1024 * 1024))
+    var videoViewRef by remember { mutableStateOf<VideoView?>(null) }
+    var playbackError by remember(file.path) { mutableStateOf<String?>(null) }
+
+    DisposableEffect(file.path) {
+        onDispose {
+            try {
+                videoViewRef?.stopPlayback()
+            } catch (_: Exception) {
+                // Ignore teardown error
+            }
+            videoViewRef = null
+        }
+    }
 
     Column(
         modifier = modifier
@@ -261,30 +293,42 @@ fun VideoViewer(file: File, modifier: Modifier = Modifier) {
 
         HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.3f))
 
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(12.dp),
-            contentAlignment = Alignment.Center
-        ) {
-            AndroidView(
-                factory = { ctx ->
-                    VideoView(ctx).apply {
-                        val controller = MediaController(ctx)
-                        controller.setAnchorView(this)
-                        setMediaController(controller)
-                        setVideoPath(file.absolutePath)
-                        setOnPreparedListener { mp ->
-                            mp.isLooping = false
-                            start()
-                        }
-                    }
-                },
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .aspectRatio(16f / 9f)
-                    .border(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.3f), RoundedCornerShape(8.dp))
+        if (playbackError != null) {
+            UnsupportedFileViewer(
+                file = file,
+                reason = "Video preview unavailable: $playbackError"
             )
+        } else {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(12.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                AndroidView(
+                    factory = { ctx ->
+                        VideoView(ctx).apply {
+                            val controller = MediaController(ctx)
+                            controller.setAnchorView(this)
+                            setMediaController(controller)
+                            setVideoPath(file.absolutePath)
+                            setOnPreparedListener { mp ->
+                                mp.isLooping = false
+                                start()
+                            }
+                            setOnErrorListener { _, what, extra ->
+                                playbackError = "Codec error ($what / $extra)"
+                                true
+                            }
+                            videoViewRef = this
+                        }
+                    },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .aspectRatio(16f / 9f)
+                        .border(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.3f), RoundedCornerShape(8.dp))
+                )
+            }
         }
     }
 }
@@ -292,48 +336,72 @@ fun VideoViewer(file: File, modifier: Modifier = Modifier) {
 @Composable
 fun PdfViewer(file: File, modifier: Modifier = Modifier) {
     val context = LocalContext.current
-    var pageCount by remember { mutableStateOf(0) }
-    var currentPageIndex by remember { mutableStateOf(0) }
-    var currentBitmap by remember { mutableStateOf<Bitmap?>(null) }
-    var pdfRenderer by remember { mutableStateOf<PdfRenderer?>(null) }
-    var fileDescriptor by remember { mutableStateOf<ParcelFileDescriptor?>(null) }
-    var renderError by remember { mutableStateOf<String?>(null) }
+    var pageCount by remember(file.path) { mutableIntStateOf(0) }
+    var currentPageIndex by remember(file.path) { mutableIntStateOf(0) }
+    var currentBitmap by remember(file.path) { mutableStateOf<Bitmap?>(null) }
+    var pdfRenderer by remember(file.path) { mutableStateOf<PdfRenderer?>(null) }
+    var fileDescriptor by remember(file.path) { mutableStateOf<ParcelFileDescriptor?>(null) }
+    var renderError by remember(file.path) { mutableStateOf<String?>(null) }
 
     DisposableEffect(file.path) {
+        var localPfd: ParcelFileDescriptor? = null
+        var localRenderer: PdfRenderer? = null
         try {
-            val pfd = ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY)
-            val renderer = PdfRenderer(pfd)
-            fileDescriptor = pfd
-            pdfRenderer = renderer
-            pageCount = renderer.pageCount
+            localPfd = ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY)
+            localRenderer = PdfRenderer(localPfd)
+            fileDescriptor = localPfd
+            pdfRenderer = localRenderer
+            pageCount = localRenderer.pageCount
             currentPageIndex = 0
         } catch (e: Exception) {
+            try { localRenderer?.close() } catch (_: Exception) {}
+            try { localPfd?.close() } catch (_: Exception) {}
             renderError = e.message ?: "Failed to open PDF file"
         }
 
         onDispose {
-            try {
-                pdfRenderer?.close()
-                fileDescriptor?.close()
-            } catch (e: Exception) {
-                android.util.Log.w("MediaViewer", "Error closing PdfRenderer resources", e)
+            val oldBmp = currentBitmap
+            currentBitmap = null
+            try { pdfRenderer?.close() } catch (_: Exception) {}
+            try { fileDescriptor?.close() } catch (_: Exception) {}
+            if (oldBmp != null && !oldBmp.isRecycled) {
+                oldBmp.recycle()
             }
+            pdfRenderer = null
+            fileDescriptor = null
         }
     }
 
     LaunchedEffect(currentPageIndex, pdfRenderer) {
         val renderer = pdfRenderer ?: return@LaunchedEffect
         if (pageCount > 0 && currentPageIndex in 0 until pageCount) {
-            try {
-                val page = renderer.openPage(currentPageIndex)
-                val width = page.width * 2
-                val height = page.height * 2
-                val bmp = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
-                page.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
-                page.close()
-                currentBitmap = bmp
-            } catch (e: Exception) {
-                renderError = e.message
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    val page = renderer.openPage(currentPageIndex)
+                    try {
+                        val scale = minOf(
+                            2f,
+                            MAX_PDF_RENDER_DIMENSION.toFloat() / maxOf(1, page.width),
+                            MAX_PDF_RENDER_DIMENSION.toFloat() / maxOf(1, page.height)
+                        ).coerceAtLeast(0.5f)
+                        val width = (page.width * scale).toInt().coerceAtLeast(1)
+                        val height = (page.height * scale).toInt().coerceAtLeast(1)
+                        val bmp = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+                        page.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                        bmp
+                    } finally {
+                        page.close()
+                    }
+                }
+            }
+            result.onSuccess { newBmp ->
+                val previous = currentBitmap
+                currentBitmap = newBmp
+                if (previous != null && previous !== newBmp && !previous.isRecycled) {
+                    previous.recycle()
+                }
+            }.onFailure { err ->
+                renderError = err.message ?: "Failed to render PDF page"
             }
         }
     }
@@ -413,12 +481,13 @@ fun PdfViewer(file: File, modifier: Modifier = Modifier) {
 
         HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.3f))
 
+        val bmp = currentBitmap
         if (renderError != null) {
             UnsupportedFileViewer(
                 file = file,
                 reason = "PDF Preview Notice: $renderError"
             )
-        } else if (currentBitmap != null) {
+        } else if (bmp != null && !bmp.isRecycled) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -426,7 +495,7 @@ fun PdfViewer(file: File, modifier: Modifier = Modifier) {
                 contentAlignment = Alignment.Center
             ) {
                 Image(
-                    bitmap = currentBitmap!!.asImageBitmap(),
+                    bitmap = bmp.asImageBitmap(),
                     contentDescription = "PDF Page ${currentPageIndex + 1}",
                     contentScale = ContentScale.Fit,
                     modifier = Modifier
@@ -449,10 +518,13 @@ fun PdfViewer(file: File, modifier: Modifier = Modifier) {
 fun UnsupportedFileViewer(
     file: File,
     reason: String? = null,
+    onForceOpenAsText: (() -> Unit)? = null,
+    onOpenDatabaseConsole: ((File) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
-    val fileSizeMb = String.format("%.2f KB", file.length().toDouble() / 1024)
+    val fileSizeKb = String.format(Locale.US, "%.2f KB", file.length().toDouble() / 1024)
+    val isDbFile = file.extension.lowercase() in setOf("db", "sqlite", "sqlite3")
 
     Column(
         modifier = modifier
@@ -481,7 +553,7 @@ fun UnsupportedFileViewer(
                 ) {
                     Box(contentAlignment = Alignment.Center) {
                         Icon(
-                            imageVector = Icons.AutoMirrored.Filled.OpenInNew,
+                            imageVector = if (isDbFile) Icons.Default.Storage else Icons.AutoMirrored.Filled.OpenInNew,
                             contentDescription = null,
                             tint = MaterialTheme.colorScheme.onPrimaryContainer,
                             modifier = Modifier.size(28.dp)
@@ -520,7 +592,7 @@ fun UnsupportedFileViewer(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = "Size: $fileSizeMb • Path: ${file.parentFile?.name ?: ""}",
+                        text = "Size: $fileSizeKb • Path: ${file.parentFile?.name ?: ""}",
                         fontSize = 11.sp,
                         fontFamily = FontFamily.Monospace,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -528,6 +600,18 @@ fun UnsupportedFileViewer(
                 }
 
                 Spacer(modifier = Modifier.height(20.dp))
+
+                if (isDbFile && onOpenDatabaseConsole != null) {
+                    Button(
+                        onClick = { onOpenDatabaseConsole(file) },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Icon(Icons.Default.Storage, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("Open in SQLite Console")
+                    }
+                    Spacer(modifier = Modifier.height(8.dp))
+                }
 
                 Button(
                     onClick = { openWithExternalApp(context, file) },
@@ -540,6 +624,16 @@ fun UnsupportedFileViewer(
                     )
                     Spacer(modifier = Modifier.width(8.dp))
                     Text("Open with External App")
+                }
+
+                if (onForceOpenAsText != null) {
+                    Spacer(modifier = Modifier.height(8.dp))
+                    OutlinedButton(
+                        onClick = onForceOpenAsText,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("Open Anyway as Text")
+                    }
                 }
             }
         }

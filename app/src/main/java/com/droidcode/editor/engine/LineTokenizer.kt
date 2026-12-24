@@ -41,7 +41,11 @@ class LineTokenizer(
     private var theme: EditorTheme
 ) {
     private var keywords = SyntaxHighlighter.getKeywordsForLanguage(languageId)
-    private val lineCache = HashMap<String, TokenizeResult>()
+    private val lineCache = object : LinkedHashMap<String, TokenizeResult>(256, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, TokenizeResult>?): Boolean {
+            return size > 2000
+        }
+    }
 
     fun clearCache() {
         lineCache.clear()
@@ -87,16 +91,24 @@ class LineTokenizer(
         val isCss = lang == "css"
         val isSql = lang == "sql"
         val isHtmlOrXml = lang == "html" || lang == "htm" || lang == "xml" || lang == "markdown" || lang == "md"
+        val isMarkdown = lang == "markdown" || lang == "md"
         val isJsOrTs = lang == "javascript" || lang == "typescript" || lang == "js" || lang == "ts" || lang == "jsx" || lang == "tsx"
         val isJson = lang == "json"
 
         // Handle continuation of multi-line states from previous line
         if (currentState == LineState.BLOCK_COMMENT) {
             val closeIdx = lineText.indexOf("*/", i)
-            if (closeIdx != -1 && closeIdx + 2 <= maxLen) {
-                tokens.add(SyntaxToken(0, closeIdx + 2, theme.commentColor))
-                i = closeIdx + 2
-                currentState = LineState.NORMAL
+            if (closeIdx != -1) {
+                if (closeIdx + 2 <= maxLen) {
+                    tokens.add(SyntaxToken(0, closeIdx + 2, theme.commentColor))
+                    i = closeIdx + 2
+                    currentState = LineState.NORMAL
+                } else {
+                    tokens.add(SyntaxToken(0, maxLen, theme.commentColor))
+                    val result = TokenizeResult(tokens, LineState.NORMAL)
+                    cacheResult(cacheKey, result)
+                    return result
+                }
             } else {
                 tokens.add(SyntaxToken(0, maxLen, theme.commentColor))
                 val result = TokenizeResult(tokens, LineState.BLOCK_COMMENT)
@@ -105,10 +117,17 @@ class LineTokenizer(
             }
         } else if (currentState == LineState.HTML_COMMENT) {
             val closeIdx = lineText.indexOf("-->", i)
-            if (closeIdx != -1 && closeIdx + 3 <= maxLen) {
-                tokens.add(SyntaxToken(0, closeIdx + 3, theme.commentColor))
-                i = closeIdx + 3
-                currentState = LineState.NORMAL
+            if (closeIdx != -1) {
+                if (closeIdx + 3 <= maxLen) {
+                    tokens.add(SyntaxToken(0, closeIdx + 3, theme.commentColor))
+                    i = closeIdx + 3
+                    currentState = LineState.NORMAL
+                } else {
+                    tokens.add(SyntaxToken(0, maxLen, theme.commentColor))
+                    val result = TokenizeResult(tokens, LineState.NORMAL)
+                    cacheResult(cacheKey, result)
+                    return result
+                }
             } else {
                 tokens.add(SyntaxToken(0, maxLen, theme.commentColor))
                 val result = TokenizeResult(tokens, LineState.HTML_COMMENT)
@@ -117,10 +136,17 @@ class LineTokenizer(
             }
         } else if (currentState == LineState.PYTHON_DOCSTRING_DQ) {
             val closeIdx = lineText.indexOf("\"\"\"", i)
-            if (closeIdx != -1 && closeIdx + 3 <= maxLen) {
-                tokens.add(SyntaxToken(0, closeIdx + 3, theme.stringColor))
-                i = closeIdx + 3
-                currentState = LineState.NORMAL
+            if (closeIdx != -1) {
+                if (closeIdx + 3 <= maxLen) {
+                    tokens.add(SyntaxToken(0, closeIdx + 3, theme.stringColor))
+                    i = closeIdx + 3
+                    currentState = LineState.NORMAL
+                } else {
+                    tokens.add(SyntaxToken(0, maxLen, theme.stringColor))
+                    val result = TokenizeResult(tokens, LineState.NORMAL)
+                    cacheResult(cacheKey, result)
+                    return result
+                }
             } else {
                 tokens.add(SyntaxToken(0, maxLen, theme.stringColor))
                 val result = TokenizeResult(tokens, LineState.PYTHON_DOCSTRING_DQ)
@@ -129,10 +155,17 @@ class LineTokenizer(
             }
         } else if (currentState == LineState.PYTHON_DOCSTRING_SQ) {
             val closeIdx = lineText.indexOf("'''", i)
-            if (closeIdx != -1 && closeIdx + 3 <= maxLen) {
-                tokens.add(SyntaxToken(0, closeIdx + 3, theme.stringColor))
-                i = closeIdx + 3
-                currentState = LineState.NORMAL
+            if (closeIdx != -1) {
+                if (closeIdx + 3 <= maxLen) {
+                    tokens.add(SyntaxToken(0, closeIdx + 3, theme.stringColor))
+                    i = closeIdx + 3
+                    currentState = LineState.NORMAL
+                } else {
+                    tokens.add(SyntaxToken(0, maxLen, theme.stringColor))
+                    val result = TokenizeResult(tokens, LineState.NORMAL)
+                    cacheResult(cacheKey, result)
+                    return result
+                }
             } else {
                 tokens.add(SyntaxToken(0, maxLen, theme.stringColor))
                 val result = TokenizeResult(tokens, LineState.PYTHON_DOCSTRING_SQ)
@@ -275,8 +308,8 @@ class LineTokenizer(
                 continue
             }
 
-            // Regular strings: "..." or '...'
-            if (c == '"' || (c == '\'' && !isSql && lang != "rust")) {
+            // Regular strings: "..." or '...' (skip prose quotes in Markdown)
+            if (!isMarkdown && (c == '"' || (c == '\'' && !isSql && lang != "rust"))) {
                 val quote = c
                 var j = i + 1
                 var foundEnd = false
@@ -334,8 +367,8 @@ class LineTokenizer(
                         }
                     }
                 }
-                // Number suffix e.g. L, f, d, u
-                if (j < maxLen && lineText[j] in "fFdDlLuu") {
+                // Number suffix e.g. L, f, d, u, U
+                if (j < maxLen && lineText[j] in "fFdDlLuU") {
                     j++
                 }
                 tokens.add(SyntaxToken(startNum, j, theme.numberColor))
@@ -372,9 +405,6 @@ class LineTokenizer(
     }
 
     private fun cacheResult(key: String, result: TokenizeResult) {
-        if (lineCache.size > 2000) {
-            lineCache.clear()
-        }
         lineCache[key] = result
     }
 }

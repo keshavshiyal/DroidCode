@@ -8,7 +8,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   build:
@@ -47,31 +47,12 @@ jobs:
 
       - name: Run Android Lint (Static Analysis)
         run: |
+          set -o pipefail
           echo "Running Android Lint with warnings as errors..."
           if [ -s ./gradlew ]; then
-            ./gradlew lintDebug -Dlint.abortOnError=true -Dlint.warningsAsErrors=true --stacktrace 2>&1 | tee gradle_output.txt || {
-              echo "=== LINT FAILURE REPORT ==="
-              git config user.name "github-actions[bot]"
-              git config user.email "github-actions[bot]@users.noreply.github.com"
-              git checkout -B ci-lint-report
-              git add -f gradle_output.txt 2>/dev/null || true
-              find app/build/reports -type f -exec git add -f {} + 2>/dev/null || true
-              git commit -m "ci: lint failure log [skip ci]" || true
-              git push origin ci-lint-report --force || true
-              exit 1
-            }
+            ./gradlew lintDebug -Dlint.abortOnError=true -Dlint.warningsAsErrors=true --stacktrace 2>&1 | tee gradle_output.txt
           else
-            gradle lintDebug -Dlint.abortOnError=true -Dlint.warningsAsErrors=true --stacktrace 2>&1 | tee gradle_output.txt || {
-              echo "=== LINT FAILURE REPORT ==="
-              git config user.name "github-actions[bot]"
-              git config user.email "github-actions[bot]@users.noreply.github.com"
-              git checkout -B ci-lint-report
-              git add -f gradle_output.txt 2>/dev/null || true
-              find app/build/reports -type f -exec git add -f {} + 2>/dev/null || true
-              git commit -m "ci: lint failure log [skip ci]" || true
-              git push origin ci-lint-report --force || true
-              exit 1
-            }
+            gradle lintDebug -Dlint.abortOnError=true -Dlint.warningsAsErrors=true --stacktrace 2>&1 | tee gradle_output.txt
           fi
 
       - name: Upload Lint Report on Failure
@@ -83,37 +64,30 @@ jobs:
 
       - name: Run Detekt Static Analysis
         run: |
-          echo "Running Detekt static analysis..."
-          curl -sSLO https://github.com/detekt/detekt/releases/download/v1.23.6/detekt-cli-1.23.6.zip
-          unzip -q detekt-cli-1.23.6.zip
-          ./detekt-cli-1.23.6/bin/detekt-cli --config detekt.yml --input app/src/main/java
+          set -euo pipefail
+          DETEKT_VERSION="1.23.6"
+          DETEKT_ZIP="detekt-cli-${DETEKT_VERSION}.zip"
+          echo "Downloading Detekt CLI ${DETEKT_VERSION}..."
+          curl -fsSL "https://github.com/detekt/detekt/releases/download/v${DETEKT_VERSION}/${DETEKT_ZIP}" -o "${DETEKT_ZIP}"
+          # Verify against official GitHub Release asset digest when available
+          EXPECTED_DIGEST="$(gh api "repos/detekt/detekt/releases/tags/v${DETEKT_VERSION}" --jq ".assets[] | select(.name == \"${DETEKT_ZIP}\") | .digest // empty" 2>/dev/null || true)"
+          if [[ "${EXPECTED_DIGEST}" == sha256:* ]]; then
+            echo "${EXPECTED_DIGEST#sha256:}  ${DETEKT_ZIP}" | sha256sum -c -
+          else
+            echo "::warning::Release digest unavailable from GitHub API; consider pinning DETEKT_SHA256 in workflow."
+          fi
+          unzip -q "${DETEKT_ZIP}"
+          ./detekt-cli-${DETEKT_VERSION}/bin/detekt-cli --config detekt.yml --input app/src/main/java
+        env:
+          GH_TOKEN: ${{ github.token }}
 
       - name: Run Unit Tests
         run: |
+          set -o pipefail
           if [ -s ./gradlew ]; then
-            ./gradlew :app:testDebugUnitTest --stacktrace 2>&1 | tee test_output.txt || {
-              echo "=== UNIT TEST FAILURE REPORT ==="
-              git config user.name "github-actions[bot]"
-              git config user.email "github-actions[bot]@users.noreply.github.com"
-              git checkout -B ci-test-failure
-              git add -f test_output.txt 2>/dev/null || true
-              find app/build/reports/tests -type f -exec git add -f {} + 2>/dev/null || true
-              git commit -m "ci: test failure log [skip ci]" || true
-              git push origin ci-test-failure --force || true
-              exit 1
-            }
+            ./gradlew :app:testDebugUnitTest --stacktrace 2>&1 | tee test_output.txt
           else
-            gradle :app:testDebugUnitTest --stacktrace 2>&1 | tee test_output.txt || {
-              echo "=== UNIT TEST FAILURE REPORT ==="
-              git config user.name "github-actions[bot]"
-              git config user.email "github-actions[bot]@users.noreply.github.com"
-              git checkout -B ci-test-failure
-              git add -f test_output.txt 2>/dev/null || true
-              find app/build/reports/tests -type f -exec git add -f {} + 2>/dev/null || true
-              git commit -m "ci: test failure log [skip ci]" || true
-              git push origin ci-test-failure --force || true
-              exit 1
-            }
+            gradle :app:testDebugUnitTest --stacktrace 2>&1 | tee test_output.txt
           fi
 
       - name: Upload Test Report on Failure
@@ -127,36 +101,28 @@ jobs:
         run: |
           set -o pipefail
           if [ -s ./gradlew ]; then
-            ./gradlew :app:assembleDebug --stacktrace 2>&1 | tee build_debug_output.txt || {
-              echo "=== ASSEMBLE DEBUG FAILURE ==="
-              git config user.name "github-actions[bot]"
-              git config user.email "github-actions[bot]@users.noreply.github.com"
-              git checkout -B ci-build-failure
-              git add -f build_debug_output.txt 2>/dev/null || true
-              git commit -m "ci: assembleDebug failure log [skip ci]" || true
-              git push origin ci-build-failure --force || true
-              exit 1
-            }
+            ./gradlew :app:assembleDebug --stacktrace 2>&1 | tee build_debug_output.txt
           else
-            gradle :app:assembleDebug --stacktrace 2>&1 | tee build_debug_output.txt || {
-              echo "=== ASSEMBLE DEBUG FAILURE ==="
-              git config user.name "github-actions[bot]"
-              git config user.email "github-actions[bot]@users.noreply.github.com"
-              git checkout -B ci-build-failure
-              git add -f build_debug_output.txt 2>/dev/null || true
-              git commit -m "ci: assembleDebug failure log [skip ci]" || true
-              git push origin ci-build-failure --force || true
-              exit 1
-            }
+            gradle :app:assembleDebug --stacktrace 2>&1 | tee build_debug_output.txt
           fi
 
       - name: Decode Release Keystore
+        if: github.event_name != 'pull_request'
+        id: decode_keystore
         env:
           KEYSTORE_BASE64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
         run: |
-          echo "$KEYSTORE_BASE64" | base64 -d > my-upload-key.jks
+          set -euo pipefail
+          if [ -z "${KEYSTORE_BASE64}" ]; then
+            echo "RELEASE_KEYSTORE_BASE64 not configured; skipping release signing."
+            echo "has_keystore=false" >> "${GITHUB_OUTPUT}"
+            exit 0
+          fi
+          echo "${KEYSTORE_BASE64}" | base64 -d > my-upload-key.jks
+          echo "has_keystore=true" >> "${GITHUB_OUTPUT}"
 
       - name: Build Signed Release APK
+        if: github.event_name != 'pull_request' && steps.decode_keystore.outputs.has_keystore == 'true'
         env:
           KEYSTORE_PATH: my-upload-key.jks
           STORE_PASSWORD: ${{ secrets.RELEASE_KEYSTORE_PASSWORD }}
@@ -165,27 +131,9 @@ jobs:
         run: |
           set -o pipefail
           if [ -s ./gradlew ]; then
-            ./gradlew :app:assembleRelease --stacktrace 2>&1 | tee build_release_output.txt || {
-              echo "=== ASSEMBLE RELEASE FAILURE ==="
-              git config user.name "github-actions[bot]"
-              git config user.email "github-actions[bot]@users.noreply.github.com"
-              git checkout -B ci-build-failure
-              git add -f build_release_output.txt 2>/dev/null || true
-              git commit -m "ci: assembleRelease failure log [skip ci]" || true
-              git push origin ci-build-failure --force || true
-              exit 1
-            }
+            ./gradlew :app:assembleRelease --stacktrace 2>&1 | tee build_release_output.txt
           else
-            gradle :app:assembleRelease --stacktrace 2>&1 | tee build_release_output.txt || {
-              echo "=== ASSEMBLE RELEASE FAILURE ==="
-              git config user.name "github-actions[bot]"
-              git config user.email "github-actions[bot]@users.noreply.github.com"
-              git checkout -B ci-build-failure
-              git add -f build_release_output.txt 2>/dev/null || true
-              git commit -m "ci: assembleRelease failure log [skip ci]" || true
-              git push origin ci-build-failure --force || true
-              exit 1
-            }
+            gradle :app:assembleRelease --stacktrace 2>&1 | tee build_release_output.txt
           fi
 
       - name: List APK Outputs
@@ -201,8 +149,9 @@ jobs:
           name: DroidCode-Debug-APK
           path: app/build/outputs/apk/debug/*.apk
           if-no-files-found: warn
-          
+
       - name: Upload Release APK
+        if: github.event_name != 'pull_request'
         uses: actions/upload-artifact@v4
         with:
           name: DroidCode-Release-APK

@@ -11,13 +11,17 @@ import android.view.inputmethod.ExtractedTextRequest
  * Android Input Connection bridge connecting soft keyboards (Gboard, Samsung Keyboard, Indic IMEs)
  * and hardware keyboards directly to DroidCodeEngine's TextBuffer.
  *
- * Implements proper composing region lifecycle (preventing duplicated character bugs),
- * batch edit coalescing, absolute document offsets, code point deletions,
- * and unified key event dispatching.
+ * Implements safe composing region lifecycle (preventing stale-offset corruption),
+ * bounded ExtractedText windows (preventing ANR/OOM on large files),
+ * batch edit coalescing, code-point deletions, and unified key event dispatching.
  */
 class EditorInputConnection(
     private val editor: CodeEditorView
 ) : BaseInputConnection(editor, true) {
+
+    companion object {
+        private const val DEFAULT_MAX_EXTRACTED_CHARS = 8192
+    }
 
     var composingStartOffset: Int = -1
         private set
@@ -25,6 +29,11 @@ class EditorInputConnection(
         private set
 
     private var batchEditDepth = 0
+
+    fun clearComposingState() {
+        composingStartOffset = -1
+        composingEndOffset = -1
+    }
 
     override fun beginBatchEdit(): Boolean {
         batchEditDepth++
@@ -56,28 +65,34 @@ class EditorInputConnection(
     override fun setComposingText(text: CharSequence?, newCursorPosition: Int): Boolean {
         if (text == null) return false
         val str = text.toString()
+        val total = editor.buffer.totalLength
 
-        if (composingStartOffset != -1 && composingEndOffset != -1 && composingEndOffset >= composingStartOffset) {
-            // Replace the active composing span
+        if (composingStartOffset != -1 && composingEndOffset != -1 &&
+            composingStartOffset <= composingEndOffset && composingEndOffset <= total
+        ) {
             val startPos = editor.buffer.offsetToPosition(composingStartOffset)
             val endPos = editor.buffer.offsetToPosition(composingEndOffset)
             val replacedStart = editor.buffer.deleteRange(SelectionRange(startPos, endPos))
-            val newCursorPos = editor.buffer.insert(replacedStart.line, replacedStart.col, str)
+            editor.buffer.insert(replacedStart.line, replacedStart.col, str)
             composingEndOffset = composingStartOffset + str.length
             applyNewCursorPosition(composingStartOffset, composingEndOffset, newCursorPosition)
-        } else if (!editor.selection.isEmpty) {
-            val startOff = editor.buffer.positionToOffset(editor.selection.normalizedStart)
-            editor.deleteSelectedText()
-            editor.insertText(str)
-            composingStartOffset = startOff
-            composingEndOffset = startOff + str.length
-            applyNewCursorPosition(composingStartOffset, composingEndOffset, newCursorPosition)
+            editor.onImeTextMutated()
         } else {
-            val curOff = editor.buffer.positionToOffset(editor.cursorPosition)
-            editor.insertText(str)
-            composingStartOffset = curOff
-            composingEndOffset = curOff + str.length
-            applyNewCursorPosition(composingStartOffset, composingEndOffset, newCursorPosition)
+            clearComposingState()
+            if (!editor.selection.isEmpty) {
+                val startOff = editor.buffer.positionToOffset(editor.selection.normalizedStart)
+                editor.deleteSelectedText()
+                editor.insertTextRaw(str)
+                composingStartOffset = startOff
+                composingEndOffset = startOff + str.length
+                applyNewCursorPosition(composingStartOffset, composingEndOffset, newCursorPosition)
+            } else {
+                val curOff = editor.buffer.positionToOffset(editor.cursorPosition)
+                editor.insertTextRaw(str)
+                composingStartOffset = curOff
+                composingEndOffset = curOff + str.length
+                applyNewCursorPosition(composingStartOffset, composingEndOffset, newCursorPosition)
+            }
         }
 
         if (batchEditDepth == 0) {
@@ -89,24 +104,30 @@ class EditorInputConnection(
     override fun commitText(text: CharSequence?, newCursorPosition: Int): Boolean {
         if (text == null) return false
         val str = text.toString()
+        val total = editor.buffer.totalLength
 
-        if (composingStartOffset != -1 && composingEndOffset != -1 && composingEndOffset >= composingStartOffset) {
+        if (composingStartOffset != -1 && composingEndOffset != -1 &&
+            composingStartOffset <= composingEndOffset && composingEndOffset <= total
+        ) {
             val startPos = editor.buffer.offsetToPosition(composingStartOffset)
             val endPos = editor.buffer.offsetToPosition(composingEndOffset)
             val replacedStart = editor.buffer.deleteRange(SelectionRange(startPos, endPos))
-            val newCursorPos = editor.buffer.insert(replacedStart.line, replacedStart.col, str)
+            editor.buffer.insert(replacedStart.line, replacedStart.col, str)
             val committedEndOffset = composingStartOffset + str.length
             applyNewCursorPosition(composingStartOffset, committedEndOffset, newCursorPosition)
-            composingStartOffset = -1
-            composingEndOffset = -1
+            clearComposingState()
+            editor.onImeTextMutated()
         } else {
+            clearComposingState()
             if (!editor.selection.isEmpty) {
                 editor.deleteSelectedText()
             }
             val curOff = editor.buffer.positionToOffset(editor.cursorPosition)
             editor.insertText(str)
             val committedEndOffset = curOff + str.length
-            applyNewCursorPosition(curOff, committedEndOffset, newCursorPosition)
+            if (newCursorPosition != 1) {
+                applyNewCursorPosition(curOff, committedEndOffset, newCursorPosition)
+            }
         }
 
         if (batchEditDepth == 0) {
@@ -116,8 +137,7 @@ class EditorInputConnection(
     }
 
     override fun finishComposingText(): Boolean {
-        composingStartOffset = -1
-        composingEndOffset = -1
+        clearComposingState()
         if (batchEditDepth == 0) {
             editor.notifyImeSelection()
         }
@@ -136,6 +156,7 @@ class EditorInputConnection(
     }
 
     override fun deleteSurroundingText(beforeLength: Int, afterLength: Int): Boolean {
+        clearComposingState()
         var handled = false
         if (beforeLength > 0) {
             editor.deleteBeforeCursor(beforeLength)
@@ -152,11 +173,25 @@ class EditorInputConnection(
     }
 
     override fun deleteSurroundingTextInCodePoints(beforeLength: Int, afterLength: Int): Boolean {
-        return deleteSurroundingText(beforeLength, afterLength)
+        clearComposingState()
+        var handled = false
+        if (beforeLength > 0) {
+            editor.deleteBeforeCursor(beforeLength)
+            handled = true
+        }
+        if (afterLength > 0) {
+            editor.deleteAfterCursor(afterLength)
+            handled = true
+        }
+        if (batchEditDepth == 0) {
+            editor.notifyImeSelection()
+        }
+        return handled
     }
 
     override fun sendKeyEvent(event: KeyEvent?): Boolean {
         if (event == null) return false
+        clearComposingState()
         val handled = editor.handleKeyEvent(event.keyCode, event)
         if (handled) {
             if (batchEditDepth == 0) {
@@ -169,14 +204,14 @@ class EditorInputConnection(
 
     override fun getTextBeforeCursor(n: Int, flags: Int): CharSequence {
         val curOffset = editor.buffer.positionToOffset(editor.cursorPosition)
-        val start = maxOf(0, curOffset - n)
+        val start = maxOf(0, curOffset - n.coerceAtLeast(0))
         return editor.buffer.getTextInRange(start, curOffset)
     }
 
     override fun getTextAfterCursor(n: Int, flags: Int): CharSequence {
         val curOffset = editor.buffer.positionToOffset(editor.cursorPosition)
         val totalLen = editor.buffer.totalLength
-        val end = minOf(totalLen, curOffset + n)
+        val end = minOf(totalLen, curOffset + n.coerceAtLeast(0))
         return editor.buffer.getTextInRange(curOffset, end)
     }
 
@@ -189,16 +224,32 @@ class EditorInputConnection(
     override fun getExtractedText(request: ExtractedTextRequest?, flags: Int): ExtractedText? {
         if (request == null) return null
         val total = editor.buffer.totalLength
+        val maxChars = if (request.hintMaxChars > 0) request.hintMaxChars else DEFAULT_MAX_EXTRACTED_CHARS
+        val selStart = editor.buffer.positionToOffset(editor.selection.start)
+        val selEnd = editor.buffer.positionToOffset(editor.selection.end)
+
+        val windowStart: Int
+        val windowEnd: Int
+        if (total <= maxChars) {
+            windowStart = 0
+            windowEnd = total
+        } else {
+            val anchor = selEnd.coerceIn(0, total)
+            val half = maxChars / 2
+            windowStart = (anchor - half).coerceIn(0, total - maxChars)
+            windowEnd = (windowStart + maxChars).coerceAtMost(total)
+        }
+
         val text = ExtractedText()
-        // Provide extracted text for IME
-        text.text = editor.buffer.getText()
-        text.startOffset = 0
-        text.selectionStart = editor.buffer.positionToOffset(editor.selection.start)
-        text.selectionEnd = editor.buffer.positionToOffset(editor.selection.end)
+        text.text = editor.buffer.getTextInRange(windowStart, windowEnd)
+        text.startOffset = windowStart
+        text.selectionStart = (selStart - windowStart).coerceIn(0, windowEnd - windowStart)
+        text.selectionEnd = (selEnd - windowStart).coerceIn(0, windowEnd - windowStart)
         return text
     }
 
     override fun setSelection(start: Int, end: Int): Boolean {
+        clearComposingState()
         val startPos = editor.buffer.offsetToPosition(start)
         val endPos = editor.buffer.offsetToPosition(end)
         editor.setSelection(startPos, endPos)
@@ -209,7 +260,6 @@ class EditorInputConnection(
     }
 
     override fun getCursorCapsMode(reqModes: Int): Int {
-        val curOffset = editor.buffer.positionToOffset(editor.cursorPosition)
         val before = getTextBeforeCursor(64, 0)
         return TextUtils.getCapsMode(before, before.length, reqModes)
     }
@@ -217,6 +267,7 @@ class EditorInputConnection(
     override fun performEditorAction(actionCode: Int): Boolean {
         when (actionCode) {
             EditorInfo.IME_ACTION_DONE, EditorInfo.IME_ACTION_GO, EditorInfo.IME_ACTION_SEND -> {
+                clearComposingState()
                 editor.insertNewlineWithAutoIndent()
                 return true
             }
@@ -225,6 +276,7 @@ class EditorInputConnection(
     }
 
     override fun performContextMenuAction(id: Int): Boolean {
+        clearComposingState()
         when (id) {
             android.R.id.selectAll -> {
                 editor.selectAll()

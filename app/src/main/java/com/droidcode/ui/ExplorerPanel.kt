@@ -1091,19 +1091,23 @@ fun ExplorerPanel(
             label = "File Name (e.g. main.py)",
             onDismiss = { showNewFileDialog = false },
             onConfirm = { fileName: String ->
-                try {
-                    val created = fs.createFile(parentDir, fileName)
-                    showNewFileDialog = false
-                    expandedPaths = expandedPaths + parentDir.absolutePath
-                    refreshTree()
-                    val newNode = FileNode.fromFile(created)
-                    if (newNode != null) {
-                        selectedNode = newNode
+                coroutineScope.launch {
+                    val result = withContext(Dispatchers.IO) {
+                        runCatching { fs.createFile(parentDir, fileName) }
                     }
-                    onOpenFile(created)
-                    Toast.makeText(context, "Created $fileName", Toast.LENGTH_SHORT).show()
-                } catch (e: Exception) {
-                    Toast.makeText(context, "Failed: ${e.message}", Toast.LENGTH_LONG).show()
+                    result.onSuccess { created ->
+                        showNewFileDialog = false
+                        expandedPaths = expandedPaths + parentDir.absolutePath
+                        refreshTree()
+                        val newNode = FileNode.fromFile(created)
+                        if (newNode != null) {
+                            selectedNode = newNode
+                        }
+                        onOpenFile(created)
+                        Toast.makeText(context, "Created ${created.name}", Toast.LENGTH_SHORT).show()
+                    }.onFailure { e ->
+                        Toast.makeText(context, "Failed: ${e.message}", Toast.LENGTH_LONG).show()
+                    }
                 }
             }
         )
@@ -1123,18 +1127,22 @@ fun ExplorerPanel(
             label = "Folder Name",
             onDismiss = { showNewFolderDialog = false },
             onConfirm = { folderName: String ->
-                try {
-                    val createdDir = fs.createDirectory(parentDir, folderName)
-                    showNewFolderDialog = false
-                    expandedPaths = expandedPaths + parentDir.absolutePath + createdDir.absolutePath
-                    refreshTree()
-                    val newNode = FileNode.fromFile(createdDir)
-                    if (newNode != null) {
-                        selectedNode = newNode
+                coroutineScope.launch {
+                    val result = withContext(Dispatchers.IO) {
+                        runCatching { fs.createDirectory(parentDir, folderName) }
                     }
-                    Toast.makeText(context, "Created folder $folderName", Toast.LENGTH_SHORT).show()
-                } catch (e: Exception) {
-                    Toast.makeText(context, "Failed: ${e.message}", Toast.LENGTH_LONG).show()
+                    result.onSuccess { createdDir ->
+                        showNewFolderDialog = false
+                        expandedPaths = expandedPaths + parentDir.absolutePath + createdDir.absolutePath
+                        refreshTree()
+                        val newNode = FileNode.fromFile(createdDir)
+                        if (newNode != null) {
+                            selectedNode = newNode
+                        }
+                        Toast.makeText(context, "Created folder ${createdDir.name}", Toast.LENGTH_SHORT).show()
+                    }.onFailure { e ->
+                        Toast.makeText(context, "Failed: ${e.message}", Toast.LENGTH_LONG).show()
+                    }
                 }
             }
         )
@@ -1148,14 +1156,19 @@ fun ExplorerPanel(
             initialValue = selectedNode!!.name,
             onDismiss = { showRenameDialog = false },
             onConfirm = { newName ->
-                try {
-                    val renamed = fs.renameFile(target, newName)
-                    showRenameDialog = false
-                    refreshTree()
-                    selectedNode = FileNode.fromFile(renamed)
-                    Toast.makeText(context, "Renamed to $newName", Toast.LENGTH_SHORT).show()
-                } catch (e: Exception) {
-                    Toast.makeText(context, "Failed: ${e.message}", Toast.LENGTH_LONG).show()
+                coroutineScope.launch {
+                    val result = withContext(Dispatchers.IO) {
+                        runCatching { fs.renameFile(target, newName) }
+                    }
+                    result.onSuccess { renamed ->
+                        com.droidcode.editor.EditorManager.getInstance().updateTabsForRenamedPath(target, renamed)
+                        showRenameDialog = false
+                        refreshTree()
+                        selectedNode = FileNode.fromFile(renamed)
+                        Toast.makeText(context, "Renamed to ${renamed.name}", Toast.LENGTH_SHORT).show()
+                    }.onFailure { e ->
+                        Toast.makeText(context, "Failed: ${e.message}", Toast.LENGTH_LONG).show()
+                    }
                 }
             }
         )
@@ -1170,15 +1183,24 @@ fun ExplorerPanel(
             confirmButton = {
                 Button(
                     onClick = {
-                        try {
-                            val deletedName = selectedNode!!.name
-                            fs.deleteFile(target)
-                            selectedNode = null
-                            showDeleteDialog = false
-                            refreshTree()
-                            Toast.makeText(context, "Deleted $deletedName", Toast.LENGTH_SHORT).show()
-                        } catch (e: Exception) {
-                            Toast.makeText(context, "Failed: ${e.message}", Toast.LENGTH_LONG).show()
+                        val deletedName = selectedNode!!.name
+                        coroutineScope.launch {
+                            val result = withContext(Dispatchers.IO) {
+                                runCatching { fs.deleteFile(target) }
+                            }
+                            result.onSuccess { deleted ->
+                                if (deleted) {
+                                    com.droidcode.editor.EditorManager.getInstance().closeTabsForPath(target)
+                                    selectedNode = null
+                                    showDeleteDialog = false
+                                    refreshTree()
+                                    Toast.makeText(context, "Deleted $deletedName", Toast.LENGTH_SHORT).show()
+                                } else {
+                                    Toast.makeText(context, "Failed to delete $deletedName", Toast.LENGTH_LONG).show()
+                                }
+                            }.onFailure { e ->
+                                Toast.makeText(context, "Failed: ${e.message}", Toast.LENGTH_LONG).show()
+                            }
                         }
                     }
                 ) { Text("Delete") }

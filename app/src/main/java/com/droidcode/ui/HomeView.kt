@@ -114,14 +114,18 @@ fun HomeView(
         workspaceMgr.syncInternalProjects(context)
     }
 
-    // SAF (Storage Access Framework) Folder Picker Launcher
+    // SAF (Storage Access Framework) Folder Picker Launcher (runs copy off main thread)
     val safLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocumentTree()
     ) { uri ->
         if (uri != null) {
-            val resolvedPath = SafUtils.resolvePathFromTreeUri(context, uri)
-            if (resolvedPath != null) {
-                onOpenWorkspace(resolvedPath, "General Workspace")
+            coroutineScope.launch {
+                val resolvedPath = SafUtils.resolvePathFromTreeUriAsync(context, uri)
+                if (resolvedPath != null) {
+                    onOpenWorkspace(resolvedPath, "General Workspace")
+                } else {
+                    Toast.makeText(context, "Could not open selected folder", Toast.LENGTH_LONG).show()
+                }
             }
         }
     }
@@ -484,7 +488,7 @@ private fun RecentWorkspaceTile(
     val context = LocalContext.current
     val exists = remember(workspace.path) { File(workspace.path).exists() }
     val isInternal = remember(workspace.path) {
-        workspace.path.startsWith(context.filesDir.absolutePath)
+        com.droidcode.filesystem.PathValidator.isSameOrInside(File(workspace.path), context.filesDir)
     }
     var showConfirmDeleteDialog by remember { mutableStateOf(false) }
 

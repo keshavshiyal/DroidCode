@@ -172,7 +172,9 @@ class TextBuffer(initialText: String = "") {
             }
         }
 
-        onContentChanged?.invoke(count > 1 || clamped.col == 0)
+        if (remaining < count) {
+            onContentChanged?.invoke(count > 1 || clamped.col == 0)
+        }
         return CursorPos(currentLine, currentCol)
     }
 
@@ -209,20 +211,24 @@ class TextBuffer(initialText: String = "") {
             }
         }
 
-        onContentChanged?.invoke(count > 1 || clamped.col >= lines[currentLine].length)
+        if (remaining < count) {
+            onContentChanged?.invoke(count > 1 || clamped.col >= lines[currentLine].length)
+        }
         return CursorPos(currentLine, currentCol)
     }
 
     fun getStepLeftOffset(line: Int, col: Int): Int {
         if (line !in 0 until lines.size) return 1
         val lineSb = lines[line]
-        return if (col >= 2 && Character.isSurrogatePair(lineSb[col - 2], lineSb[col - 1])) 2 else 1
+        val safeCol = col.coerceIn(0, lineSb.length)
+        return if (safeCol >= 2 && Character.isSurrogatePair(lineSb[safeCol - 2], lineSb[safeCol - 1])) 2 else 1
     }
 
     fun getStepRightOffset(line: Int, col: Int): Int {
         if (line !in 0 until lines.size) return 1
         val lineSb = lines[line]
-        return if (col + 1 < lineSb.length && Character.isSurrogatePair(lineSb[col], lineSb[col + 1])) 2 else 1
+        val safeCol = col.coerceIn(0, lineSb.length)
+        return if (safeCol + 1 < lineSb.length && Character.isSurrogatePair(lineSb[safeCol], lineSb[safeCol + 1])) 2 else 1
     }
 
     private fun splitLines(text: String): List<String> {

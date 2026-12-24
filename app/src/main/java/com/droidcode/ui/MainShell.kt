@@ -311,14 +311,14 @@ fun MainShell(
             }
         })
         commandRegistry.registerCommand(Command("project.build", "Rebuild Workspace", "Build & Run", "Ctrl+Shift+B") {
-            Toast.makeText(context, "Workspace build completed successfully", Toast.LENGTH_SHORT).show()
+            Toast.makeText(context, "Build runner is not yet configured in this build.", Toast.LENGTH_LONG).show()
         })
         commandRegistry.registerCommand(Command("git.status", "Check Git Status", "Git VCS", "Ctrl+G S") {
             showBottomPanel = true
-            navigateTo(Screen.Git.route)
+            panelActiveTab = PanelTab.GIT
         })
         commandRegistry.registerCommand(Command("git.pull", "Git Pull / Sync", "Git VCS", "Ctrl+G P") {
-            Toast.makeText(context, "Workspace synchronized with git remote", Toast.LENGTH_SHORT).show()
+            Toast.makeText(context, "Git remote sync is not yet implemented (read-only status only).", Toast.LENGTH_LONG).show()
         })
         commandRegistry.registerCommand(Command("app.about", "About DroidCode Workstation", "Preferences", null) {
             navigateTo(Screen.Settings.route)

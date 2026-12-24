@@ -20,7 +20,7 @@ object EditorActionsHandler {
     fun cut(context: Context, tab: EditorTab, value: TextFieldValue, onUpdate: (TextFieldValue) -> Unit) {
         val text = value.text
         val sel = value.selection
-        val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return
 
         if (sel.start != sel.end) {
             val cutText = text.substring(min(sel.start, sel.end), max(sel.start, sel.end))
@@ -30,16 +30,22 @@ object EditorActionsHandler {
         } else {
             val lineInfo = getLineAtCursor(text, sel.start)
             clipboard.setPrimaryClip(ClipData.newPlainText("editor", lineInfo.lineText))
-            val removeEnd = (lineInfo.lineEnd + 1).coerceAtMost(text.length)
-            val newText = text.substring(0, lineInfo.lineStart) + text.substring(removeEnd)
-            onUpdate(TextFieldValue(newText, TextRange(lineInfo.lineStart.coerceAtMost(newText.length))))
+            val (removeStart, removeEnd) = if (lineInfo.lineEnd < text.length) {
+                lineInfo.lineStart to (lineInfo.lineEnd + 1)
+            } else if (lineInfo.lineStart > 0) {
+                (lineInfo.lineStart - 1) to lineInfo.lineEnd
+            } else {
+                0 to text.length
+            }
+            val newText = text.substring(0, removeStart) + text.substring(removeEnd)
+            onUpdate(TextFieldValue(newText, TextRange(removeStart.coerceAtMost(newText.length))))
         }
     }
 
     fun copy(context: Context, tab: EditorTab, value: TextFieldValue) {
         val text = value.text
         val sel = value.selection
-        val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return
 
         val copyText = if (sel.start != sel.end) {
             text.substring(min(sel.start, sel.end), max(sel.start, sel.end))
@@ -51,19 +57,19 @@ object EditorActionsHandler {
     }
 
     fun paste(context: Context, value: TextFieldValue, onUpdate: (TextFieldValue) -> Unit) {
-        val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return
         val clipData = clipboard.primaryClip
         if (clipData != null && clipData.itemCount > 0) {
-            val pasteText = clipData.getItemAt(0).text?.toString() ?: ""
+            val pasteText = clipData.getItemAt(0).coerceToText(context)?.toString() ?: ""
             insertTextAtSelection(value, pasteText, onUpdate)
         }
     }
 
     fun pastePlain(context: Context, value: TextFieldValue, onUpdate: (TextFieldValue) -> Unit) {
-        val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return
         val clipData = clipboard.primaryClip
         if (clipData != null && clipData.itemCount > 0) {
-            val rawText = clipData.getItemAt(0).text?.toString() ?: ""
+            val rawText = clipData.getItemAt(0).coerceToText(context)?.toString() ?: ""
             val plainText = rawText.replace("\r", "")
             insertTextAtSelection(value, plainText, onUpdate)
         }
@@ -133,7 +139,7 @@ object EditorActionsHandler {
             return
         }
         val lines = tab.content.split("\n")
-        val defPattern = Regex("""\b(fun|class|interface|object|enum|def|val|var|const|function|struct|type)\s+$symbol\b""")
+        val defPattern = Regex("""\b(fun|class|interface|object|enum|def|val|var|const|function|struct|type)\s+${Regex.escape(symbol)}\b""")
 
         for ((idx, lineText) in lines.withIndex()) {
             if (defPattern.containsMatchIn(lineText)) {
@@ -185,7 +191,24 @@ object EditorActionsHandler {
         val lineText = lineInfo.lineText
 
         val newText = if (lineText.trimStart().startsWith(prefix.trim())) {
-            val uncompressed = lineText.replaceFirst(prefix.trim(), "").replace(suffix.trim(), "")
+            val leadingLen = lineText.takeWhile { it == ' ' || it == '\t' }.length
+            val pTrim = prefix.trim()
+            val afterPrefix = if (lineText.startsWith(prefix, leadingLen)) {
+                lineText.removeRange(leadingLen, leadingLen + prefix.length)
+            } else {
+                lineText.removeRange(leadingLen, leadingLen + pTrim.length)
+            }
+            val uncompressed = if (suffix.isNotEmpty() && afterPrefix.trimEnd().endsWith(suffix.trim())) {
+                val trimmedEndLen = afterPrefix.trimEnd().length
+                val sLen = if (afterPrefix.startsWith(suffix, (trimmedEndLen - suffix.length).coerceAtLeast(0))) {
+                    suffix.length
+                } else {
+                    suffix.trim().length
+                }
+                afterPrefix.removeRange(trimmedEndLen - sLen, trimmedEndLen)
+            } else {
+                afterPrefix
+            }
             text.substring(0, lineInfo.lineStart) + uncompressed + text.substring(lineInfo.lineEnd)
         } else {
             val indented = prefix + lineText + suffix
@@ -208,8 +231,7 @@ object EditorActionsHandler {
         val text = value.text
         val lineInfo = getLineAtCursor(text, value.selection.start)
         val lineText = lineInfo.lineText
-        val spaces = lineText.takeWhile { it == ' ' }.length
-        val removeCount = min(spaces, 4)
+        val removeCount = if (lineText.startsWith("\t")) 1 else min(lineText.takeWhile { it == ' ' }.length, 4)
         if (removeCount > 0) {
             val newText = text.substring(0, lineInfo.lineStart) + lineText.substring(removeCount) + text.substring(lineInfo.lineEnd)
             val newPos = (value.selection.start - removeCount).coerceAtLeast(lineInfo.lineStart)

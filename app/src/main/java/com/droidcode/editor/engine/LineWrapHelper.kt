@@ -139,8 +139,11 @@ object LineWrapHelper {
                 result.add(start to breakPoint)
                 start = breakPoint
             } else {
-                // Otherwise force break at end (or advance by at least 1 character to avoid infinite loops)
-                val actualEnd = maxOf(start + 1, end)
+                // Otherwise force break at end (advance by at least 1 code point to avoid splitting surrogate pairs)
+                var actualEnd = maxOf(start + 1, end)
+                if (actualEnd < len && Character.isLowSurrogate(lineText[actualEnd]) && Character.isHighSurrogate(lineText[actualEnd - 1])) {
+                    actualEnd = minOf(len, actualEnd + 1)
+                }
                 result.add(start to actualEnd)
                 start = actualEnd
             }

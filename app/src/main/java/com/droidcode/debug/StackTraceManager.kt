@@ -21,6 +21,8 @@ object StackTraceManager {
     private const val LATEST_FILE = "latest_stacktrace.txt"
     private const val HISTORY_FILE = "stacktrace_history.log"
     private const val MAX_SAVED_TRACES = 25
+    private const val MAX_HISTORY_BYTES = 512L * 1024L // 512 KB rotation cap
+    private const val TRACE_SEPARATOR = "\n---TRACE_BOUNDARY---\n"
 
     private var appContext: Context? = null
     private val inMemoryTraces = mutableListOf<String>()
@@ -230,7 +232,11 @@ object StackTraceManager {
             latestFile.writeText(report)
 
             val historyFile = File(dir, HISTORY_FILE)
-            historyFile.appendText(report + "\n\n")
+            if (historyFile.exists() && historyFile.length() > MAX_HISTORY_BYTES) {
+                val tail = historyFile.readText().takeLast((MAX_HISTORY_BYTES / 2).toInt())
+                historyFile.writeText(tail)
+            }
+            historyFile.appendText(TRACE_SEPARATOR + report)
         } catch (e: Exception) {
             Log.e(TAG, "Failed writing stack trace to disk", e)
         }
@@ -250,8 +256,8 @@ object StackTraceManager {
             val historyFile = File(dir, HISTORY_FILE)
             if (historyFile.exists() && historyFile.length() > 0) {
                 val history = historyFile.readText()
-                val entries = history.split("================================================================================\n================================================================================")
-                for (entry in entries) {
+                val entries = history.split(TRACE_SEPARATOR)
+                for (entry in entries.asReversed()) {
                     val trimmed = entry.trim()
                     if (trimmed.isNotBlank() && !inMemoryTraces.contains(trimmed)) {
                         inMemoryTraces.add(trimmed)

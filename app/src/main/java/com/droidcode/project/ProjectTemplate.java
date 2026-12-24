@@ -1,6 +1,7 @@
 package com.droidcode.project;
 
 import com.droidcode.filesystem.LocalFileSystem;
+import com.droidcode.filesystem.PathValidator;
 
 import java.io.File;
 
@@ -30,25 +31,51 @@ public class ProjectTemplate {
         }
     }
 
+    private static String escapeHtml(String s) {
+        return s.replace("&", "&amp;")
+                .replace("<", "&lt;")
+                .replace(">", "&gt;")
+                .replace("\"", "&quot;")
+                .replace("'", "&#39;");
+    }
+
+    private static String escapeStringLiteral(String s) {
+        return s.replace("\\", "\\\\")
+                .replace("\"", "\\\"")
+                .replace("\r", "")
+                .replace("\n", " ");
+    }
+
+    private static String sanitizeCommentText(String s) {
+        return s.replace("*/", "* /")
+                .replace("\r", "")
+                .replace("\n", " ");
+    }
+
     public static Project createProjectFromTemplate(File parentDir, String folderName, Type type) throws Exception {
+        String safeName = PathValidator.validateEntryName(folderName);
         LocalFileSystem fs = LocalFileSystem.getInstance();
-        File projectDir = fs.createDirectory(parentDir, folderName);
+        File projectDir = fs.createDirectory(parentDir, safeName);
+
+        String htmlName = escapeHtml(safeName);
+        String strName = escapeStringLiteral(safeName);
+        String commentName = sanitizeCommentText(safeName);
 
         switch (type) {
             case WEB:
                 File indexFile = fs.createFile(projectDir, "index.html");
-                fs.writeStringToFile(indexFile, "<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n  <meta charset=\"UTF-8\">\n  <meta name=\"viewport\" content=\"width=device-width, initial-scale=1.0\">\n  <title>" + folderName + "</title>\n  <link rel=\"stylesheet\" href=\"style.css\">\n</head>\n<body>\n  <h1>Welcome to " + folderName + "</h1>\n  <script src=\"app.js\"></script>\n</body>\n</html>\n");
+                fs.writeStringToFile(indexFile, "<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n  <meta charset=\"UTF-8\">\n  <meta name=\"viewport\" content=\"width=device-width, initial-scale=1.0\">\n  <title>" + htmlName + "</title>\n  <link rel=\"stylesheet\" href=\"style.css\">\n</head>\n<body>\n  <h1>Welcome to " + htmlName + "</h1>\n  <script src=\"app.js\"></script>\n</body>\n</html>\n");
 
                 File cssFile = fs.createFile(projectDir, "style.css");
-                fs.writeStringToFile(cssFile, "/* " + folderName + " Styles */\nbody {\n  font-family: system-ui, sans-serif;\n  margin: 2rem;\n  background-color: #f8fafc;\n  color: #0f172a;\n}\n");
+                fs.writeStringToFile(cssFile, "/* " + commentName + " Styles */\nbody {\n  font-family: system-ui, sans-serif;\n  margin: 2rem;\n  background-color: #f8fafc;\n  color: #0f172a;\n}\n");
 
                 File jsFile = fs.createFile(projectDir, "app.js");
-                fs.writeStringToFile(jsFile, "// " + folderName + " Script\nconsole.log(\"Initialized " + folderName + "\");\n");
+                fs.writeStringToFile(jsFile, "// " + commentName + " Script\nconsole.log(\"Initialized " + strName + "\");\n");
                 break;
 
             case PYTHON:
                 File pyFile = fs.createFile(projectDir, "main.py");
-                fs.writeStringToFile(pyFile, "# " + folderName + " Main Entry\n\ndef main():\n    print(\"Hello from " + folderName + "\")\n\nif __name__ == \"__main__\":\n    main()\n");
+                fs.writeStringToFile(pyFile, "# " + commentName + " Main Entry\n\ndef main():\n    print(\"Hello from " + strName + "\")\n\nif __name__ == \"__main__\":\n    main()\n");
 
                 File reqFile = fs.createFile(projectDir, "requirements.txt");
                 fs.writeStringToFile(reqFile, "# Project dependencies\n");
@@ -56,7 +83,7 @@ public class ProjectTemplate {
 
             case SQL:
                 File schemaFile = fs.createFile(projectDir, "schema.sql");
-                fs.writeStringToFile(schemaFile, "-- Schema definitions for " + folderName + "\nCREATE TABLE IF NOT EXISTS users (\n    id INTEGER PRIMARY KEY AUTOINCREMENT,\n    username TEXT NOT NULL,\n    created_at DATETIME DEFAULT CURRENT_TIMESTAMP\n);\n");
+                fs.writeStringToFile(schemaFile, "-- Schema definitions for " + commentName + "\nCREATE TABLE IF NOT EXISTS users (\n    id INTEGER PRIMARY KEY AUTOINCREMENT,\n    username TEXT NOT NULL,\n    created_at DATETIME DEFAULT CURRENT_TIMESTAMP\n);\n");
 
                 File queryFile = fs.createFile(projectDir, "queries.sql");
                 fs.writeStringToFile(queryFile, "-- Practice queries\nSELECT * FROM users;\n");
@@ -64,7 +91,7 @@ public class ProjectTemplate {
 
             case MARKDOWN:
                 File readmeFile = fs.createFile(projectDir, "README.md");
-                fs.writeStringToFile(readmeFile, "# " + folderName + "\n\nWorkspace created with DroidCode.\n");
+                fs.writeStringToFile(readmeFile, "# " + commentName + "\n\nWorkspace created with DroidCode.\n");
 
                 File notesFile = fs.createFile(projectDir, "notes.md");
                 fs.writeStringToFile(notesFile, "## Development Notes\n\n- Task 1\n- Task 2\n");

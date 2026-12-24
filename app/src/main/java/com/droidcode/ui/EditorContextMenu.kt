@@ -37,14 +37,20 @@ fun EditorContextMenuDialog(
 
     val registry = remember { CommandRegistry.getInstance() }
 
-    // Categories in explicit IDE order requested
+    // Categories in explicit IDE order
     val ideCategories = listOf(
         "Editing",
         "Navigation",
         "Code",
         "Editor",
+        "Web",
+        "Database",
+        "View",
         "File",
-        "Developer Tools"
+        "Build & Run",
+        "Git VCS",
+        "Developer Tools",
+        "Preferences"
     )
 
     // Gather all commands from registry grouped by category
@@ -157,7 +163,7 @@ fun EditorContextMenuDialog(
                         .padding(bottom = 8.dp),
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    listOf("ALL", "Editing", "Navigation", "Code", "Editor", "File", "Dev").forEach { filterLabel ->
+                    listOf("ALL", "Editing", "Navigation", "Code", "Editor", "Web", "Database", "File", "Dev").forEach { filterLabel ->
                         val targetCat = if (filterLabel == "Dev") "Developer Tools" else filterLabel
                         val isSelected = (selectedCategoryFilter.equals(targetCat, ignoreCase = true))
 

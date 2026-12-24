@@ -1,4 +1,4 @@
-package com.droidcode.ui
+﻿package com.droidcode.ui
 
 import android.content.Context
 import android.content.Intent
@@ -117,7 +117,11 @@ import com.droidcode.editor.FileViewerType
 import com.droidcode.editor.engine.DroidCodeEditor
 import com.droidcode.settings.AppSettings
 import java.io.File
+import androidx.compose.runtime.rememberCoroutineScope
+import com.droidcode.filesystem.LocalFileSystem
+import com.droidcode.filesystem.PathValidator
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
@@ -218,6 +222,8 @@ fun EditorView(
     var showChangeEncodingDialog by rememberSaveable { mutableStateOf(false) }
     var showChangeLineEndingDialog by rememberSaveable { mutableStateOf(false) }
     var showSaveAsDialog by rememberSaveable { mutableStateOf(false) }
+    var pendingSaveAsTarget by remember { mutableStateOf<File?>(null) }
+    val editorScope = rememberCoroutineScope()
     var showWorkspaceSearchDialog by rememberSaveable { mutableStateOf(false) }
     var showHtmlPreviewDialog by rememberSaveable { mutableStateOf(false) }
     var showJsonTreeDialog by rememberSaveable { mutableStateOf(false) }
@@ -692,7 +698,7 @@ fun EditorView(
                                 )
                                 Spacer(modifier = Modifier.width(2.dp))
                                 Text(
-                                    text = "▾",
+                                    text = "â–¾",
                                     fontSize = 9.sp,
                                     color = MaterialTheme.colorScheme.primary
                                 )
@@ -719,7 +725,7 @@ fun EditorView(
                                 )
                                 Spacer(modifier = Modifier.width(2.dp))
                                 Text(
-                                    text = "▾",
+                                    text = "â–¾",
                                     fontSize = 9.sp,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
@@ -746,7 +752,7 @@ fun EditorView(
                                 )
                                 Spacer(modifier = Modifier.width(2.dp))
                                 Text(
-                                    text = "▾",
+                                    text = "â–¾",
                                     fontSize = 9.sp,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
@@ -1131,7 +1137,7 @@ fun EditorView(
                         },
                         onSaveRequested = onSaveRequested,
                         onContentChange = { newText: String ->
-                            editorMgr.updateTabContentByPath(boundTab.filePath, newText)
+                            editorMgr.updateTabContentByPath(boundTab.filePath, newText, fromEditorView = true)
                         },
                         onCursorChange = { pos: Int ->
                             boundTab.updateCursor(pos)
@@ -1168,7 +1174,7 @@ fun EditorView(
                                 },
                                 onSaveRequested = onSaveRequested,
                                 onContentChange = { newText: String ->
-                                    editorMgr.updateTabContentByPath(splitPrimaryTab.filePath, newText)
+                                    editorMgr.updateTabContentByPath(splitPrimaryTab.filePath, newText, fromEditorView = true)
                                 },
                                 onCursorChange = { pos: Int ->
                                     splitPrimaryTab.updateCursor(pos)
@@ -1223,7 +1229,7 @@ fun EditorView(
                                     },
                                     onSaveRequested = onSaveRequested,
                                     onContentChange = { newText: String ->
-                                        editorMgr.updateTabContentByPath(splitSecondTab.filePath, newText)
+                                        editorMgr.updateTabContentByPath(splitSecondTab.filePath, newText, fromEditorView = true)
                                     },
                                     onCursorChange = { pos: Int ->
                                         splitSecondTab.updateCursor(pos)
@@ -1287,7 +1293,7 @@ fun EditorView(
                                 },
                                 onSaveRequested = onSaveRequested,
                                 onContentChange = { newText: String ->
-                                    editorMgr.updateTabContentByPath(splitPrimaryTab.filePath, newText)
+                                    editorMgr.updateTabContentByPath(splitPrimaryTab.filePath, newText, fromEditorView = true)
                                 },
                                 onCursorChange = { pos: Int ->
                                     splitPrimaryTab.updateCursor(pos)
@@ -1342,7 +1348,7 @@ fun EditorView(
                                     },
                                     onSaveRequested = onSaveRequested,
                                     onContentChange = { newText: String ->
-                                        editorMgr.updateTabContentByPath(splitSecondTab.filePath, newText)
+                                        editorMgr.updateTabContentByPath(splitSecondTab.filePath, newText, fromEditorView = true)
                                     },
                                     onCursorChange = { pos: Int ->
                                         splitSecondTab.updateCursor(pos)
@@ -1580,14 +1586,82 @@ fun EditorView(
     }
 
     if (showSaveAsDialog && activeTab != null) {
+        val currentTabForSave = activeTab
         SaveAsDialog(
-            currentFilePath = activeTab.filePath,
+            currentFilePath = currentTabForSave.filePath,
             onDismiss = { showSaveAsDialog = false },
             onSaveAs = { newPath ->
-                val f = File(newPath)
-                f.parentFile?.mkdirs()
-                f.writeText(activeTab.content)
-                Toast.makeText(context, "Saved as ${f.name}", Toast.LENGTH_SHORT).show()
+                val targetFile = File(newPath)
+                if (!PathValidator.isSafeSaveDestination(context, targetFile, workspaceMgr.currentProject?.directory)) {
+                    Toast.makeText(context, "Save destination must be inside an active workspace or project directory.", Toast.LENGTH_LONG).show()
+                    return@SaveAsDialog
+                }
+                if (targetFile.exists()) {
+                    pendingSaveAsTarget = targetFile
+                } else {
+                    editorScope.launch {
+                        val result = withContext(Dispatchers.IO) {
+                            runCatching {
+                                val contentToWrite = currentTabForSave.getContentWithLineEndings()
+                                LocalFileSystem.getInstance().writeStringToFile(
+                                    targetFile,
+                                    contentToWrite,
+                                    currentTabForSave.encoding,
+                                    currentTabForSave.hasBom
+                                )
+                            }
+                        }
+                        result.onSuccess {
+                            workspaceMgr.notifyTreeChanged()
+                            try {
+                                editorMgr.openFile(targetFile)
+                            } catch (_: Exception) {}
+                            Toast.makeText(context, "Saved as ${targetFile.name}", Toast.LENGTH_SHORT).show()
+                        }.onFailure { err ->
+                            Toast.makeText(context, "Failed to save: ${err.message}", Toast.LENGTH_LONG).show()
+                        }
+                    }
+                }
+            }
+        )
+    }
+
+    if (pendingSaveAsTarget != null && activeTab != null) {
+        val targetFile = pendingSaveAsTarget!!
+        val currentTabForSave = activeTab
+        AlertDialog(
+            onDismissRequest = { pendingSaveAsTarget = null },
+            title = { Text("Overwrite Existing File?") },
+            text = { Text("'${targetFile.name}' already exists. Do you want to replace it?") },
+            confirmButton = {
+                Button(onClick = {
+                    pendingSaveAsTarget = null
+                    editorScope.launch {
+                        val result = withContext(Dispatchers.IO) {
+                            runCatching {
+                                val contentToWrite = currentTabForSave.getContentWithLineEndings()
+                                LocalFileSystem.getInstance().writeStringToFile(
+                                    targetFile,
+                                    contentToWrite,
+                                    currentTabForSave.encoding,
+                                    currentTabForSave.hasBom
+                                )
+                            }
+                        }
+                        result.onSuccess {
+                            workspaceMgr.notifyTreeChanged()
+                            try {
+                                editorMgr.openFile(targetFile)
+                            } catch (_: Exception) {}
+                            Toast.makeText(context, "Saved as ${targetFile.name}", Toast.LENGTH_SHORT).show()
+                        }.onFailure { err ->
+                            Toast.makeText(context, "Failed to save: ${err.message}", Toast.LENGTH_LONG).show()
+                        }
+                    }
+                }) { Text("Overwrite") }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingSaveAsTarget = null }) { Text("Cancel") }
             }
         )
     }
@@ -1598,8 +1672,12 @@ fun EditorView(
             onDismiss = { showWorkspaceSearchDialog = false },
             onResultClick = { file, lineNum ->
                 showWorkspaceSearchDialog = false
-                editorMgr.openFile(file)
-                pendingActionType = "GO_TO_LINE:$lineNum"
+                try {
+                    editorMgr.openFile(file)
+                    pendingActionType = "GO_TO_LINE:$lineNum"
+                } catch (e: Exception) {
+                    Toast.makeText(context, "Cannot open file: ${e.message}", Toast.LENGTH_LONG).show()
+                }
             }
         )
     }
@@ -1779,7 +1857,7 @@ private fun BreadcrumbsBar(
                         Spacer(modifier = Modifier.width(2.dp))
                         if (node.isDirectory) {
                             Text(
-                                text = "▾",
+                                text = "â–¾",
                                 fontSize = 9.sp,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -1937,11 +2015,14 @@ private fun EditorTabContent(
         FileViewerType.VIDEO -> VideoViewer(file = tab.file)
         FileViewerType.PDF -> PdfViewer(file = tab.file)
         FileViewerType.UNSUPPORTED -> UnsupportedFileViewer(
-            tab = tab,
+            file = tab.file,
             onForceOpenAsText = {
                 try {
-                    val text = tab.file.readText()
-                    tab.forceOpenAsText(text)
+                    val result = LocalFileSystem.getInstance().readFileWithMetadata(tab.file)
+                    tab.encoding = result.encoding
+                    tab.hasBom = result.hasBom
+                    tab.hasDecodingWarning = result.hadDecodingErrors
+                    tab.forceOpenAsText(result.content)
                 } catch (e: Exception) {
                     Toast.makeText(context, "Cannot read file as text: ${e.message}", Toast.LENGTH_SHORT).show()
                 }
@@ -2270,7 +2351,7 @@ private fun SplitEditorViewPane(
                             )
                             Spacer(modifier = Modifier.width(4.dp))
                             Text(
-                                text = tab.fileName + (if (tab.isModified) " ●" else ""),
+                                text = tab.fileName + (if (tab.isModified) " â—" else ""),
                                 fontSize = 11.sp,
                                 fontWeight = FontWeight.Medium,
                                 color = MaterialTheme.colorScheme.onSurface,
@@ -2280,7 +2361,7 @@ private fun SplitEditorViewPane(
                             )
                             Spacer(modifier = Modifier.width(4.dp))
                             Text(
-                                text = "▾",
+                                text = "â–¾",
                                 fontSize = 10.sp,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -2422,7 +2503,7 @@ private fun SplitEditorViewPane(
                 onShowInfoDialog = onShowInfoDialog,
                 onSaveRequested = onSaveRequested,
                 onContentChange = { newText ->
-                    EditorManager.getInstance().updateTabContentByPath(boundPaneTab.filePath, newText)
+                    EditorManager.getInstance().updateTabContentByPath(boundPaneTab.filePath, newText, fromEditorView = true)
                 },
                 onCursorChange = onCursorChange,
                 onFocusPane = onFocusPane,
@@ -2811,474 +2892,4 @@ private fun getEditorFileIcon(nameOrExt: String) = FileIconUtils.getFileIcon(nam
 
 @Composable
 private fun getEditorFileIconColor(nameOrExt: String) = FileIconUtils.getFileIconColor(nameOrExt)
-
-@Composable
-private fun ImageViewer(file: File) {
-    val context = LocalContext.current
-    var bitmap by remember(file.absolutePath) { mutableStateOf<Bitmap?>(null) }
-    var isLoading by remember(file.absolutePath) { mutableStateOf(true) }
-    var errorMsg by remember(file.absolutePath) { mutableStateOf<String?>(null) }
-
-    LaunchedEffect(file.absolutePath) {
-        withContext(Dispatchers.IO) {
-            try {
-                bitmap = BitmapFactory.decodeFile(file.absolutePath)
-                if (bitmap == null) {
-                    errorMsg = "Unable to decode image"
-                }
-            } catch (e: Exception) {
-                errorMsg = e.message
-            } finally {
-                isLoading = false
-            }
-        }
-    }
-
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(MaterialTheme.colorScheme.surfaceVariant)
-    ) {
-        Surface(
-            modifier = Modifier.fillMaxWidth(),
-            color = MaterialTheme.colorScheme.surface,
-            tonalElevation = 2.dp
-        ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 12.dp, vertical = 8.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(
-                        imageVector = Icons.Default.Image,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(18.dp)
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text(
-                        text = file.name,
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.onSurface
-                    )
-                    if (bitmap != null) {
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text(
-                            text = "(${bitmap!!.width} x ${bitmap!!.height} px • ${formatFileSize(file.length())})",
-                            fontSize = 11.sp,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                }
-                Button(
-                    onClick = { openFileWithSystemApp(context, file) },
-                    shape = RoundedCornerShape(6.dp),
-                    modifier = Modifier.height(32.dp)
-                ) {
-                    Icon(Icons.Default.FileOpen, contentDescription = null, modifier = Modifier.size(14.dp))
-                    Spacer(modifier = Modifier.width(4.dp))
-                    Text("Open with System App", fontSize = 11.sp)
-                }
-            }
-        }
-
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(16.dp),
-            contentAlignment = Alignment.Center
-        ) {
-            if (isLoading) {
-                CircularProgressIndicator()
-            } else if (errorMsg != null || bitmap == null) {
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    Icon(
-                        imageVector = Icons.Default.Warning,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.error,
-                        modifier = Modifier.size(48.dp)
-                    )
-                    Spacer(modifier = Modifier.height(8.dp))
-                    Text(
-                        text = "Failed to load image: ${errorMsg ?: "Unknown error"}",
-                        color = MaterialTheme.colorScheme.error
-                    )
-                }
-            } else {
-                Image(
-                    bitmap = bitmap!!.asImageBitmap(),
-                    contentDescription = file.name,
-                    contentScale = ContentScale.Fit,
-                    modifier = Modifier.fillMaxSize()
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun VideoViewer(file: File) {
-    val context = LocalContext.current
-
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(MaterialTheme.colorScheme.surfaceVariant)
-    ) {
-        Surface(
-            modifier = Modifier.fillMaxWidth(),
-            color = MaterialTheme.colorScheme.surface,
-            tonalElevation = 2.dp
-        ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 12.dp, vertical = 8.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(
-                        imageVector = Icons.Default.Movie,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(18.dp)
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text(
-                        text = file.name,
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.onSurface
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text(
-                        text = "(${formatFileSize(file.length())})",
-                        fontSize = 11.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-                Button(
-                    onClick = { openFileWithSystemApp(context, file) },
-                    shape = RoundedCornerShape(6.dp),
-                    modifier = Modifier.height(32.dp)
-                ) {
-                    Icon(Icons.Default.FileOpen, contentDescription = null, modifier = Modifier.size(14.dp))
-                    Spacer(modifier = Modifier.width(4.dp))
-                    Text("Open with System Player", fontSize = 11.sp)
-                }
-            }
-        }
-
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(16.dp),
-            contentAlignment = Alignment.Center
-        ) {
-            AndroidView(
-                factory = { ctx ->
-                    VideoView(ctx).apply {
-                        val videoView = this
-                        setMediaController(MediaController(ctx).apply { setAnchorView(videoView) })
-                        setVideoPath(file.absolutePath)
-                        requestFocus()
-                        start()
-                    }
-                },
-                modifier = Modifier.fillMaxSize()
-            )
-        }
-    }
-}
-
-@Composable
-private fun PdfViewer(file: File) {
-    val context = LocalContext.current
-    var pages by remember(file.absolutePath) { mutableStateOf<List<Bitmap>>(emptyList()) }
-    var isLoading by remember(file.absolutePath) { mutableStateOf(true) }
-    var errorMsg by remember(file.absolutePath) { mutableStateOf<String?>(null) }
-
-    LaunchedEffect(file.absolutePath) {
-        withContext(Dispatchers.IO) {
-            try {
-                val pfd = ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY)
-                val pdfRenderer = PdfRenderer(pfd)
-                val pageList = mutableListOf<Bitmap>()
-                val pageCount = pdfRenderer.pageCount
-                for (i in 0 until pageCount) {
-                    val page = pdfRenderer.openPage(i)
-                    val width = page.width * 2
-                    val height = page.height * 2
-                    val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
-                    page.render(bitmap, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
-                    pageList.add(bitmap)
-                    page.close()
-                }
-                pdfRenderer.close()
-                pfd.close()
-                pages = pageList
-            } catch (e: Exception) {
-                errorMsg = e.message
-            } finally {
-                isLoading = false
-            }
-        }
-    }
-
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(MaterialTheme.colorScheme.surfaceVariant)
-    ) {
-        Surface(
-            modifier = Modifier.fillMaxWidth(),
-            color = MaterialTheme.colorScheme.surface,
-            tonalElevation = 2.dp
-        ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 12.dp, vertical = 8.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(
-                        imageVector = Icons.Default.PictureAsPdf,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.error,
-                        modifier = Modifier.size(18.dp)
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text(
-                        text = file.name,
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.onSurface
-                    )
-                    if (pages.isNotEmpty()) {
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text(
-                            text = "(${pages.size} pages)",
-                            fontSize = 11.sp,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                }
-                Button(
-                    onClick = { openFileWithSystemApp(context, file) },
-                    shape = RoundedCornerShape(6.dp),
-                    modifier = Modifier.height(32.dp)
-                ) {
-                    Icon(Icons.Default.FileOpen, contentDescription = null, modifier = Modifier.size(14.dp))
-                    Spacer(modifier = Modifier.width(4.dp))
-                    Text("Open in System Reader", fontSize = 11.sp)
-                }
-            }
-        }
-
-        Box(
-            modifier = Modifier.fillMaxSize(),
-            contentAlignment = Alignment.Center
-        ) {
-            if (isLoading) {
-                CircularProgressIndicator()
-            } else if (errorMsg != null) {
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    Icon(
-                        imageVector = Icons.Default.Warning,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.error,
-                        modifier = Modifier.size(48.dp)
-                    )
-                    Spacer(modifier = Modifier.height(8.dp))
-                    Text(
-                        text = "Could not render PDF: $errorMsg",
-                        color = MaterialTheme.colorScheme.error
-                    )
-                    Spacer(modifier = Modifier.height(12.dp))
-                    Button(onClick = { openFileWithSystemApp(context, file) }) {
-                        Text("Open with External PDF Viewer")
-                    }
-                }
-            } else {
-                LazyColumn(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(12.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally
-                ) {
-                    itemsIndexed(pages) { index, pageBitmap ->
-                        Card(
-                            shape = RoundedCornerShape(8.dp),
-                            elevation = CardDefaults.cardElevation(defaultElevation = 4.dp),
-                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
-                        ) {
-                            Column(
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                modifier = Modifier.padding(8.dp)
-                            ) {
-                                Text(
-                                    text = "Page ${index + 1} of ${pages.size}",
-                                    fontSize = 11.sp,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.padding(bottom = 6.dp)
-                                )
-                                Image(
-                                    bitmap = pageBitmap.asImageBitmap(),
-                                    contentDescription = "PDF Page ${index + 1}",
-                                    modifier = Modifier.fillMaxWidth()
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun UnsupportedFileViewer(
-    tab: EditorTab,
-    onForceOpenAsText: () -> Unit,
-    onOpenDatabaseConsole: ((File) -> Unit)? = null
-) {
-    val context = LocalContext.current
-    val file = tab.file
-
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(MaterialTheme.colorScheme.surfaceVariant)
-            .padding(24.dp),
-        contentAlignment = Alignment.Center
-    ) {
-        Card(
-            shape = RoundedCornerShape(16.dp),
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-            elevation = CardDefaults.cardElevation(defaultElevation = 6.dp),
-            modifier = Modifier.widthIn(max = 480.dp)
-        ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(24.dp),
-                horizontalAlignment = Alignment.CenterHorizontally
-            ) {
-                Icon(
-                    imageVector = getEditorFileIcon(file.name),
-                    contentDescription = null,
-                    tint = getEditorFileIconColor(file.name),
-                    modifier = Modifier.size(56.dp)
-                )
-                Spacer(modifier = Modifier.height(16.dp))
-                Text(
-                    text = file.name,
-                    fontSize = 18.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = MaterialTheme.colorScheme.onSurface
-                )
-                Spacer(modifier = Modifier.height(4.dp))
-                Text(
-                    text = "File Format: ${if (file.extension.isNotEmpty()) file.extension.uppercase() else "BINARY"} • ${formatFileSize(file.length())}",
-                    fontSize = 12.sp,
-                    fontFamily = FontFamily.Monospace,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                Spacer(modifier = Modifier.height(16.dp))
-                Text(
-                    text = "This file extension cannot be edited directly in text mode. You can open it using an external Android app selection.",
-                    fontSize = 13.sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(horizontal = 8.dp)
-                )
-                Spacer(modifier = Modifier.height(24.dp))
-
-                val isDatabase = file.extension.lowercase() in listOf("db", "sqlite", "sqlite3")
-                if (isDatabase && onOpenDatabaseConsole != null) {
-                    Button(
-                        onClick = { onOpenDatabaseConsole(file) },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(44.dp),
-                        shape = RoundedCornerShape(8.dp)
-                    ) {
-                        Icon(Icons.Default.Storage, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text("Open in SQLite Console", fontWeight = FontWeight.Bold)
-                    }
-                    Spacer(modifier = Modifier.height(12.dp))
-                }
-
-                Button(
-                    onClick = { openFileWithSystemApp(context, file) },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(44.dp),
-                    shape = RoundedCornerShape(8.dp)
-                ) {
-                    Icon(Icons.Default.FileOpen, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text("Open with System App", fontWeight = FontWeight.Bold)
-                }
-
-                Spacer(modifier = Modifier.height(12.dp))
-
-                OutlinedButton(
-                    onClick = onForceOpenAsText,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(44.dp),
-                    shape = RoundedCornerShape(8.dp)
-                ) {
-                    Text("Force Open as Raw Text")
-                }
-            }
-        }
-    }
-}
-
-private fun openFileWithSystemApp(context: Context, file: File) {
-    try {
-        val uri: Uri = try {
-            FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
-        } catch (e: Exception) {
-            Uri.fromFile(file)
-        }
-        val ext = file.extension.lowercase()
-        val mimeType = MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext) ?: when (ext) {
-            "png", "jpg", "jpeg", "gif", "webp", "bmp", "svg" -> "image/*"
-            "mp4", "mkv", "webm", "avi", "mov", "3gp" -> "video/*"
-            "pdf" -> "application/pdf"
-            "apk" -> "application/vnd.android.package-archive"
-            "zip", "rar", "7z", "tar", "gz" -> "application/zip"
-            else -> "*/*"
-        }
-
-        val intent = Intent(Intent.ACTION_VIEW).apply {
-            setDataAndType(uri, mimeType)
-            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        }
-        val chooser = Intent.createChooser(intent, "Open with...")
-        chooser.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        context.startActivity(chooser)
-    } catch (e: Exception) {
-        Toast.makeText(context, "No application available to open this file (${e.message})", Toast.LENGTH_LONG).show()
-    }
-}
-
-private fun formatFileSize(bytes: Long): String {
-    if (bytes <= 0) return "0 B"
-    val units = arrayOf("B", "KB", "MB", "GB")
-    val digitGroups = (Math.log10(bytes.toDouble()) / Math.log10(1024.0)).toInt().coerceIn(0, units.size - 1)
-    return String.format(java.util.Locale.US, "%.1f %s", bytes / Math.pow(1024.0, digitGroups.toDouble()), units[digitGroups])
-}
 

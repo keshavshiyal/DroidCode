@@ -16,17 +16,21 @@ object JsSyntaxChecker {
     private data class BracketLocation(
         val char: Char,
         val line: Int,
-        val col: Int
+        val col: Int,
+        val resumesTemplate: Boolean = false
     )
+
+    private val REGEX_PRECEDING_CHARS = setOf('(', '[', '{', ',', ';', '=', ':', '?', '!', '&', '|', '~', '^', '+', '-', '*', '%')
 
     /**
      * Performs lightweight, high-performance static syntax analysis on JavaScript/TypeScript code.
+     * Supports CRLF normalization, template literal `${...}` expressions, and regex literals.
      */
     fun checkSyntax(code: String): List<JsDiagnostic> {
         if (code.isBlank()) return emptyList()
 
         val diagnostics = ArrayList<JsDiagnostic>()
-        val lines = code.split("\n")
+        val lines = code.replace("\r\n", "\n").replace("\r", "\n").split("\n")
         val bracketStack = ArrayDeque<BracketLocation>()
 
         var inBlockComment = false
@@ -39,28 +43,37 @@ object JsSyntaxChecker {
             val lineNum = lineIdx + 1
             var col = 0
             val len = line.length
+            var lastSignificantChar: Char = '\n'
 
             while (col < len) {
-                // Multi-line block comments /* ... */
                 if (inBlockComment) {
                     val endComment = line.indexOf("*/", col)
                     if (endComment != -1) {
                         inBlockComment = false
                         col = endComment + 2
                     } else {
-                        break // whole remainder of line is comment
+                        break
                     }
                     continue
                 }
 
-                // Template literals ` ... `
                 if (inTemplateLiteral) {
-                    if (line[col] == '\\') {
-                        col += 2 // skip escaped char
+                    val ch = line[col]
+                    if (ch == '\\') {
+                        col += 2
                         continue
                     }
-                    if (line[col] == '`') {
+                    if (ch == '$' && col + 1 < len && line[col + 1] == '{') {
+                        // Enter interpolation expression; matching '}' resumes template literal
+                        bracketStack.addLast(BracketLocation('{', lineNum, col + 2, resumesTemplate = true))
                         inTemplateLiteral = false
+                        lastSignificantChar = '{'
+                        col += 2
+                        continue
+                    }
+                    if (ch == '`') {
+                        inTemplateLiteral = false
+                        lastSignificantChar = '`'
                         col++
                     } else {
                         col++
@@ -68,19 +81,55 @@ object JsSyntaxChecker {
                     continue
                 }
 
+                val ch = line[col]
+
+                if (ch.isWhitespace()) {
+                    col++
+                    continue
+                }
+
                 // Check line comment //
-                if (col < len - 1 && line[col] == '/' && line[col + 1] == '/') {
-                    break // rest of line is line comment
+                if (col < len - 1 && ch == '/' && line[col + 1] == '/') {
+                    break
                 }
 
                 // Check block comment start /*
-                if (col < len - 1 && line[col] == '/' && line[col + 1] == '*') {
+                if (col < len - 1 && ch == '/' && line[col + 1] == '*') {
                     inBlockComment = true
                     col += 2
                     continue
                 }
 
-                val ch = line[col]
+                // Basic regex literal detection (/pattern/flags)
+                if (ch == '/' && (lastSignificantChar == '\n' || lastSignificantChar in REGEX_PRECEDING_CHARS)) {
+                    var rCol = col + 1
+                    var inCharClass = false
+                    var escaped = false
+                    var foundEnd = false
+                    while (rCol < len) {
+                        val rc = line[rCol]
+                        if (escaped) {
+                            escaped = false
+                        } else if (rc == '\\') {
+                            escaped = true
+                        } else if (rc == '[') {
+                            inCharClass = true
+                        } else if (rc == ']') {
+                            inCharClass = false
+                        } else if (rc == '/' && !inCharClass) {
+                            foundEnd = true
+                            rCol++
+                            while (rCol < len && line[rCol].isLetter()) rCol++
+                            break
+                        }
+                        rCol++
+                    }
+                    if (foundEnd) {
+                        lastSignificantChar = '/'
+                        col = rCol
+                        continue
+                    }
+                }
 
                 // String literals '...' and "..."
                 if (ch == '"' || ch == '\'') {
@@ -112,6 +161,7 @@ object JsSyntaxChecker {
                             )
                         )
                     }
+                    lastSignificantChar = quote
                     continue
                 }
 
@@ -120,18 +170,20 @@ object JsSyntaxChecker {
                     inTemplateLiteral = true
                     templateStartLine = lineNum
                     templateStartCol = col + 1
+                    lastSignificantChar = '`'
                     col++
                     continue
                 }
 
-                // Brackets opening
+                // Opening brackets
                 if (ch == '(' || ch == '[' || ch == '{') {
                     bracketStack.addLast(BracketLocation(ch, lineNum, col + 1))
+                    lastSignificantChar = ch
                     col++
                     continue
                 }
 
-                // Brackets closing
+                // Closing brackets
                 if (ch == ')' || ch == ']' || ch == '}') {
                     if (bracketStack.isEmpty()) {
                         diagnostics.add(
@@ -159,8 +211,13 @@ object JsSyntaxChecker {
                                     severity = DiagnosticSeverity.ERROR
                                 )
                             )
+                        } else if (top.resumesTemplate) {
+                            inTemplateLiteral = true
+                            col++
+                            continue
                         }
                     }
+                    lastSignificantChar = ch
                     col++
                     continue
                 }
@@ -177,11 +234,11 @@ object JsSyntaxChecker {
                     )
                 }
 
+                lastSignificantChar = ch
                 col++
             }
         }
 
-        // Unclosed template literal at EOF
         if (inTemplateLiteral) {
             diagnostics.add(
                 JsDiagnostic(
@@ -193,7 +250,6 @@ object JsSyntaxChecker {
             )
         }
 
-        // Remaining unclosed brackets
         while (bracketStack.isNotEmpty()) {
             val unclosed = bracketStack.removeLast()
             diagnostics.add(
