@@ -1,16 +1,7 @@
-﻿package com.droidcode.ui
+package com.droidcode.ui
 
 import android.content.Context
-import android.content.Intent
-import android.graphics.Bitmap
-import android.graphics.BitmapFactory
-import android.graphics.pdf.PdfRenderer
-import android.net.Uri
-import android.os.ParcelFileDescriptor
-import android.webkit.MimeTypeMap
-import android.widget.MediaController
 import android.widget.Toast
-import android.widget.VideoView
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
@@ -97,8 +88,6 @@ import com.droidcode.ui.theme.CornerSmall
 import com.droidcode.ui.theme.SpacingM
 import com.droidcode.ui.theme.SpacingS
 import com.droidcode.ui.theme.SpacingXS
-import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.TextRange
@@ -109,8 +98,6 @@ import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.viewinterop.AndroidView
-import androidx.core.content.FileProvider
 import com.droidcode.editor.EditorManager
 import com.droidcode.editor.EditorTab
 import com.droidcode.editor.FileViewerType

@@ -3,7 +3,6 @@ package com.droidcode.web
 import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.Bitmap
-import android.net.Uri
 import android.os.Build
 import android.webkit.ConsoleMessage
 import android.webkit.MimeTypeMap
@@ -14,6 +13,7 @@ import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import androidx.core.net.toUri
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -70,7 +70,7 @@ fun HtmlPreviewDialog(
 ) {
     val file = remember(filePath) { File(filePath) }
     val parentDir = remember(file) { file.parentFile ?: file }
-    val baseUrl = remember(parentDir) { Uri.fromFile(parentDir).toString().trimEnd('/') + "/" }
+    val baseUrl = remember(parentDir) { parentDir.toUri().toString().trimEnd('/') + "/" }
 
     var webViewInstance by remember { mutableStateOf<WebView?>(null) }
     var lastLoadedHtml by remember { mutableStateOf<String?>(null) }

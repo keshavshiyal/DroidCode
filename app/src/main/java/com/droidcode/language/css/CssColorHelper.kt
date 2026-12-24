@@ -147,9 +147,9 @@ object CssColorHelper {
         val g = green(color)
         val b = blue(color)
         return if (includeAlpha && a < 255) {
-            String.format("#%02X%02X%02X%02X", r, g, b, a)
+            String.format(java.util.Locale.US, "#%02X%02X%02X%02X", r, g, b, a)
         } else {
-            String.format("#%02X%02X%02X", r, g, b)
+            String.format(java.util.Locale.US, "#%02X%02X%02X", r, g, b)
         }
     }
 

@@ -64,6 +64,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.FileProvider
+import androidx.core.graphics.createBitmap
 import coil.compose.AsyncImage
 import com.droidcode.filesystem.PathValidator
 import kotlinx.coroutines.Dispatchers
@@ -386,7 +387,7 @@ fun PdfViewer(file: File, modifier: Modifier = Modifier) {
                         ).coerceAtLeast(0.5f)
                         val width = (page.width * scale).toInt().coerceAtLeast(1)
                         val height = (page.height * scale).toInt().coerceAtLeast(1)
-                        val bmp = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+                        val bmp = createBitmap(width, height)
                         page.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
                         bmp
                     } finally {

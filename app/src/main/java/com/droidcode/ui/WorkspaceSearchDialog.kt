@@ -127,15 +127,16 @@ fun WorkspaceSearchDialog(
 
             val collected = mutableListOf<SearchResultMatch>()
             val visitedDirs = mutableSetOf<String>()
+            val searchContext = this.coroutineContext
 
             fun scanDir(dir: File) {
-                coroutineContext.ensureActive()
+                searchContext.ensureActive()
                 if (collected.size >= 500) return
                 val canonical = PathValidator.safeCanonicalPath(dir)
                 if (!visitedDirs.add(canonical)) return
                 val children = dir.listFiles() ?: return
                 for (child in children) {
-                    coroutineContext.ensureActive()
+                    searchContext.ensureActive()
                     if (collected.size >= 500) break
                     if (PathValidator.isSymbolicLink(child)) continue
                     if (child.isDirectory) {
@@ -153,12 +154,12 @@ fun WorkspaceSearchDialog(
                             var lineNum = 1
                             child.useLines { lines ->
                                 for (line in lines) {
-                                    coroutineContext.ensureActive()
+                                    searchContext.ensureActive()
                                     if (collected.size >= 500) break
                                     val trimmedLine = line.trimEnd()
                                     if (regex != null) {
                                         val match = regex.find(InterruptibleCharSequence(trimmedLine) {
-                                            coroutineContext.ensureActive()
+                                            searchContext.ensureActive()
                                         })
                                         if (match != null) {
                                             collected.add(
