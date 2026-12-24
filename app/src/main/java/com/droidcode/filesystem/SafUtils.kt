@@ -6,6 +6,8 @@ import android.net.Uri
 import android.os.Environment
 import android.provider.DocumentsContract
 import android.util.Log
+import androidx.core.content.edit
+import androidx.core.net.toUri
 import androidx.documentfile.provider.DocumentFile
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
@@ -47,14 +49,17 @@ object SafUtils {
     @JvmStatic
     fun registerSafTree(context: Context, localPath: String, treeUri: Uri) {
         val prefs = getPrefs(context)
-        prefs.edit().putString(PathValidator.safeCanonicalPath(File(localPath)), treeUri.toString()).apply()
+        prefs.edit { putString(PathValidator.safeCanonicalPath(File(localPath)), treeUri.toString()) }
     }
 
     @JvmStatic
     fun removeSafTree(context: Context, localPath: String) {
         val prefs = getPrefs(context)
         val canonical = PathValidator.safeCanonicalPath(File(localPath))
-        prefs.edit().remove(localPath).remove(canonical).apply()
+        prefs.edit {
+            remove(localPath)
+            remove(canonical)
+        }
     }
 
     @JvmStatic
@@ -70,7 +75,7 @@ object SafUtils {
             if (uriStr is String && (canonicalLocal == canonicalProj || PathValidator.isStrictlyInside(canonicalLocal, canonicalProj))) {
                 if (canonicalProj.length > bestMatchKey.length) {
                     bestMatchKey = canonicalProj
-                    bestMatchUri = Uri.parse(uriStr)
+                    bestMatchUri = uriStr.toUri()
                 }
             }
         }

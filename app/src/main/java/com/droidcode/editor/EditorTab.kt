@@ -2,6 +2,7 @@ package com.droidcode.editor
 
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -34,14 +35,14 @@ class EditorTab(
     var readErrorMessage: String? by mutableStateOf(null)
     var hasDecodingWarning: Boolean by mutableStateOf(false)
 
-    var contentVersion: Long by mutableStateOf(0L)
+    var contentVersion: Long by mutableLongStateOf(0L)
         private set
 
     /**
      * Tracks only external mutations (reload, format, undo/redo, JSON tools, etc.)
      * so CodeEditorView never resets its active typing buffer due to its own debounced echo.
      */
-    var externalContentVersion: Long by mutableStateOf(0L)
+    var externalContentVersion: Long by mutableLongStateOf(0L)
         private set
 
     private var _lineStartOffsets: IntArray? = null
