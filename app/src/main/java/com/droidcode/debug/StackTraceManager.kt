@@ -217,7 +217,7 @@ object StackTraceManager {
     }
 
     private fun getLogsDir(): File {
-        val root = appContext?.filesDir ?: File(System.getProperty("java.io.tmpdir", "."))
+        val root = appContext?.filesDir ?: File(System.getProperty("java.io.tmpdir") ?: ".")
         val dir = File(root, DEBUG_DIR)
         if (!dir.exists()) {
             dir.mkdirs()

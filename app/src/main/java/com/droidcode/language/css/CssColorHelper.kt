@@ -6,7 +6,7 @@ data class CssColorMatch(
     val startCol: Int,
     val endCol: Int,
     val rawText: String,
-    @ColorInt val color: Int
+    @param:ColorInt val color: Int
 )
 
 object CssColorHelper {

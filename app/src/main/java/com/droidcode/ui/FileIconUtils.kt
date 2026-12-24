@@ -2,6 +2,7 @@ package com.droidcode.ui
 
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Article
+import androidx.compose.material.icons.automirrored.filled.FormatListBulleted
 import androidx.compose.material.icons.automirrored.filled.InsertDriveFile
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.MaterialTheme
@@ -93,7 +94,7 @@ object FileIconUtils {
             "GO" -> Icons.Default.Speed
             "RUST" -> Icons.Default.Build
             "XML" -> Icons.Default.Code
-            "YAML" -> Icons.Default.FormatListBulleted
+            "YAML" -> Icons.AutoMirrored.Filled.FormatListBulleted
             "TOML" -> Icons.Default.Tune
             "DATA" -> Icons.Default.TableChart
             "GRADLE" -> Icons.Default.Handyman

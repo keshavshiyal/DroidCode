@@ -3,6 +3,7 @@ package com.droidcode.core;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 
@@ -44,13 +45,13 @@ public class CommandRegistry {
         if (query == null || query.trim().isEmpty()) {
             return getAllCommands();
         }
-        String lower = query.toLowerCase().trim();
+        String lower = query.toLowerCase(Locale.ROOT).trim();
         List<Command> results = new ArrayList<>();
         for (Command cmd : commands.values()) {
-            if (cmd.getTitle().toLowerCase().contains(lower) ||
-                cmd.getCategory().toLowerCase().contains(lower) ||
-                cmd.getId().toLowerCase().contains(lower) ||
-                (cmd.getShortcut() != null && cmd.getShortcut().toLowerCase().contains(lower))) {
+            if (cmd.getTitle().toLowerCase(Locale.ROOT).contains(lower) ||
+                cmd.getCategory().toLowerCase(Locale.ROOT).contains(lower) ||
+                cmd.getId().toLowerCase(Locale.ROOT).contains(lower) ||
+                (cmd.getShortcut() != null && cmd.getShortcut().toLowerCase(Locale.ROOT).contains(lower))) {
                 results.add(cmd);
             }
         }

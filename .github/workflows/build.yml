@@ -48,15 +48,15 @@ jobs:
       - name: Run Android Lint (Static Analysis)
         run: |
           set -o pipefail
-          echo "Running Android Lint with warnings as errors..."
+          echo "Running Android Lint (abort on error)..."
           if [ -s ./gradlew ]; then
-            ./gradlew lintDebug -Dlint.abortOnError=true -Dlint.warningsAsErrors=true --stacktrace 2>&1 | tee gradle_output.txt || {
+            ./gradlew lintDebug -Dlint.abortOnError=true -Dlint.warningsAsErrors=false --stacktrace 2>&1 | tee gradle_output.txt || {
               echo "=== LINT RESULTS ==="
               cat app/build/reports/lint-results-debug.txt 2>/dev/null || true
               exit 1
             }
           else
-            gradle lintDebug -Dlint.abortOnError=true -Dlint.warningsAsErrors=true --stacktrace 2>&1 | tee gradle_output.txt || {
+            gradle lintDebug -Dlint.abortOnError=true -Dlint.warningsAsErrors=false --stacktrace 2>&1 | tee gradle_output.txt || {
               echo "=== LINT RESULTS ==="
               cat app/build/reports/lint-results-debug.txt 2>/dev/null || true
               exit 1

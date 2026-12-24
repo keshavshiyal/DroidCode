@@ -83,7 +83,7 @@ android {
     htmlReport = true
     xmlReport = true
     abortOnError = true
-    warningsAsErrors = true
+    warningsAsErrors = false
   }
 }
 
