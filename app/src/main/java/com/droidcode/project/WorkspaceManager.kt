@@ -176,41 +176,40 @@ class WorkspaceManager @Inject constructor() {
         }
     }
 
-    suspend fun deleteWorkspacePermanently(context: Context, path: String?): Boolean = withContext(Dispatchers.IO) {
-        if (path == null) return@withContext false
-        try {
-            val file = File(path)
-            if (!PathValidator.isSafeWorkspaceToDelete(context, file)) {
-                android.util.Log.w("WorkspaceManager", "Blocked unsafe permanent deletion request: $path")
-                return@withContext false
-            }
+    suspend fun deleteWorkspacePermanently(context: Context, path: String?): Boolean {
+        if (path == null) return false
+        val file = File(path)
+        val deletionResult: Boolean? = withContext(Dispatchers.IO) {
+            try {
+                if (!PathValidator.isSafeWorkspaceToDelete(context, file)) {
+                    android.util.Log.w("WorkspaceManager", "Blocked unsafe permanent deletion request: $path")
+                    return@withContext null
+                }
 
-            var deleted = false
-            if (file.exists()) {
-                deleted = fileSystem.deleteDirectory(file)
+                val deleted = if (file.exists()) {
+                    fileSystem.deleteDirectory(file)
+                } else {
+                    false
+                }
+                val db = AppDatabase.getInstance(context)
+                db.workspaceDao().deleteWorkspaceByPath(path)
+                SafUtils.removeSafTree(context, path)
+                deleted
+            } catch (e: Exception) {
+                android.util.Log.e("WorkspaceManager", "Failed to permanently delete workspace $path", e)
+                null
             }
-            val db = AppDatabase.getInstance(context)
-            db.workspaceDao().deleteWorkspaceByPath(path)
-            SafUtils.removeSafTree(context, path)
-
-            // Close any open editor tabs belonging to the deleted workspace
-            val editorMgr = EditorManager.getInstance()
-            withContext(Dispatchers.Main) {
-                val tabsToClose = editorMgr.tabs.indices.filter { idx ->
-                    val tabFile = editorMgr.tabs[idx].file
-                    PathValidator.isSameOrInside(tabFile, file)
-                }.sortedDescending()
-                tabsToClose.forEach { editorMgr.closeTab(it) }
-            }
-
-            if (_currentProject?.path == path) {
-                closeWorkspace()
-            }
-            deleted
-        } catch (e: Exception) {
-            android.util.Log.e("WorkspaceManager", "Failed to permanently delete workspace $path", e)
-            false
         }
+        if (deletionResult == null) return false
+
+        // Close any open editor tabs belonging to the deleted workspace on the caller's dispatcher
+        // (avoids Dispatchers.IO -> Dispatchers.Main deadlock in Robolectric runTest).
+        EditorManager.getInstance().closeTabsForPath(file)
+
+        if (_currentProject?.path == path) {
+            closeWorkspace()
+        }
+        return deletionResult
     }
 
     companion object {
