@@ -76,6 +76,12 @@ android {
     unitTests {
       isIncludeAndroidResources = true
       all {
+        // Avoid Maven Central HTTP 429 rate-limiting for Robolectric's instrumented Android JARs
+        it.systemProperty(
+          "robolectric.dependency.repo.url",
+          System.getProperty("robolectric.dependency.repo.url")
+            ?: "https://maven-central.storage-download.googleapis.com/maven2/"
+        )
         it.testLogging {
           events("passed", "skipped", "failed")
           exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL

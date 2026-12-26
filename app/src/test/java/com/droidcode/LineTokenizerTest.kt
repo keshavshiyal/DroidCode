@@ -161,9 +161,9 @@ class LineTokenizerTest {
         assertEquals(31, numTokens[1].startCol)
         assertEquals(36, numTokens[1].endCol)
 
-        // 1_000_000L (48..59)
+        // 1_000_000L (48..58)
         assertEquals(48, numTokens[2].startCol)
-        assertEquals(59, numTokens[2].endCol)
+        assertEquals(58, numTokens[2].endCol)
     }
 
     @Test
